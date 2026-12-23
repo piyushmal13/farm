@@ -47,6 +47,19 @@ button, a, input, select, textarea {
   touch-action: manipulation;
 }
 
+button,
+[role="button"],
+input:not([type="hidden"]):not([hidden]):not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  min-height: 44px;
+}
+
+button,
+[role="button"] {
+  min-width: 44px;
+}
+
 :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -110,14 +123,16 @@ button, a, input, select, textarea {
   border: 1px solid rgba(255, 255, 255, 0.34);
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
-  min-height: 38px;
-  padding: 6px 12px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 13px;
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
 }
 
@@ -146,6 +161,7 @@ button, a, input, select, textarea {
   background: transparent;
   color: var(--muted);
   min-height: 44px;
+  min-width: 44px;
   padding: 8px 6px;
   border-radius: 9px;
   font-size: 0.8rem;
@@ -372,7 +388,7 @@ button, a, input, select, textarea {
   color: var(--muted);
 }
 
-.field input,
+.field input:not([type="checkbox"]):not([type="radio"]),
 .field select,
 .field textarea {
   width: 100%;
@@ -390,6 +406,7 @@ button, a, input, select, textarea {
   border: none;
   border-radius: 10px;
   min-height: 46px;
+  min-width: 44px;
   padding: 10px 14px;
   font-size: 0.88rem;
   font-weight: 700;
@@ -414,7 +431,7 @@ button, a, input, select, textarea {
 .btn-secondary { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); }
 .btn-whatsapp { background: #15803D; color: #fff; }
 .btn-danger { background: var(--danger); color: #fff; }
-.btn-sm { min-height: 38px; padding: 6px 11px; font-size: 0.78rem; }
+.btn-sm { min-height: 44px; min-width: 44px; padding: 8px 12px; font-size: 0.78rem; }
 
 .list-stack {
   display: flex;
@@ -446,18 +463,123 @@ button, a, input, select, textarea {
   border: 1px solid var(--border);
   background: var(--surface-alt);
   color: var(--text);
-  min-height: 40px;
-  padding: 8px 13px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 14px;
   border-radius: 999px;
   font-size: 0.8rem;
   font-weight: 700;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .chip-btn.selected {
   background: var(--primary);
   color: #fff;
   border-color: var(--primary);
+}
+
+/* Daily Farm Checklist */
+.checklist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.checklist-row {
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.checklist-row:hover {
+  border-color: var(--primary);
+  background: var(--surface-alt);
+}
+
+.checklist-row:active {
+  transform: scale(0.99);
+}
+
+.checklist-row:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.checklist-row input[type="checkbox"],
+.checklist-row input[type="radio"] {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.checklist-row input[type="checkbox"]:focus-visible,
+.checklist-row input[type="radio"]:focus-visible {
+  outline: none;
+}
+
+.checklist-content,
+.checklist-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.checklist-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: inherit;
+}
+
+.checklist-sub {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.checklist-meta,
+.checklist-row > .badge:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.checklist-row:is(.done, .completed, .checked, .is-done, [aria-checked="true"], [data-done="true"]),
+.checklist-row:has(input:checked) {
+  background: var(--primary-light);
+  border-color: rgba(21, 128, 61, 0.35);
+  color: var(--primary-dark);
+}
+
+.checklist-row:is(.done, .completed, .checked, .is-done, [aria-checked="true"], [data-done="true"]) .checklist-title,
+.checklist-row:has(input:checked) .checklist-title {
+  text-decoration: line-through;
+  opacity: 0.78;
 }
 
 .progress-track {
@@ -567,6 +689,7 @@ button, a, input, select, textarea {
   background: transparent;
   color: var(--muted);
   min-height: 50px;
+  min-width: 44px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -757,6 +880,10 @@ button:is(.qr-card, .gauge-bar, .trace-banner):disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .action-tile:active,
+  .btn:active,
+  .checklist-row,
+  .checklist-row:active,
   .gauge-bar > *,
   :is(button, a, [role="button"]):is(.qr-card, .trace-banner) {
     transition: none;

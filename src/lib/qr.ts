@@ -1,4 +1,3 @@
-import QRCode from 'qrcode';
 import type { Batch, BatchMetrics, DailyLog, HealthEvent } from '../types';
 import { addDaysISO, daysBetween, getGavranBenchmarks, todayISO } from './poultry';
 
@@ -25,6 +24,7 @@ export interface CustomerTraceSummary {
 }
 
 export async function generateQrDataUrl(text: string): Promise<string> {
+  const { default: QRCode } = await import('qrcode');
   return QRCode.toDataURL(text, {
     width: 280,
     margin: 2,

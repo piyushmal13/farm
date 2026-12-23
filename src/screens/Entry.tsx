@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Calculator, Camera, Egg, Film, Hash, MessageCircle, PhoneCall, PlusCircle, Scale, Sprout } from 'lucide-react';
 import type {
   Batch,
@@ -31,8 +31,11 @@ import {
 } from '../lib/nutrition';
 import { getDeviceId, getMediaBlob, putRecord, saveMediaBlob } from '../lib/idb';
 import { Badge, Card } from '../ui';
-import { PhotoCounterModal } from '../components/PhotoCounterModal';
 import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
+
+const PhotoCounterModal = lazy(() =>
+  import('../components/PhotoCounterModal').then((m) => ({ default: m.PhotoCounterModal }))
+);
 
 const STAGE_PRESETS: Record<FeedStage, { ageDays: number; weights: Record<string, number> }> = {
   Starter: {
@@ -1134,12 +1137,22 @@ export function Entry({
       )}
 
       {inspectingMedia && mediaUrls[inspectingMedia.id] && (
-        <PhotoCounterModal
-          item={inspectingMedia}
-          imageUrl={mediaUrls[inspectingMedia.id]}
-          onClose={() => setInspectingMedia(null)}
-          onSaveCount={savePhotoCount}
-        />
+        <Suspense
+          fallback={
+            <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Loading photo counter">
+              <div className="modal-card" style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
+                Loading photo counter...
+              </div>
+            </div>
+          }
+        >
+          <PhotoCounterModal
+            item={inspectingMedia}
+            imageUrl={mediaUrls[inspectingMedia.id]}
+            onClose={() => setInspectingMedia(null)}
+            onSaveCount={savePhotoCount}
+          />
+        </Suspense>
       )}
 
       {modalConfig && (

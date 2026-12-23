@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -40,13 +40,20 @@ import {
   todayISO
 } from '../lib/poultry';
 import { computeWithdrawalStatus } from '../lib/biosecurity';
+import { getCompletedToday, getDailyChecklistTasks, toggleChecklistTask } from '../lib/checklist';
 import { computeBatchEconomics } from '../lib/economics';
+import { forecastBatchFinish } from '../lib/forecasting';
 import { downloadQrCrateLabelHtml } from '../lib/marketing';
 import { buildBatchShareUrl, buildCustomerTraceSummary, generateQrDataUrl } from '../lib/qr';
 import { getDeviceId, loadDemoPreviewData, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
-import { CashflowBarChart } from '../components/Charts';
-import { QuickActionSheet, type QuickActionKind } from '../components/QuickActionSheet';
+import { CashflowBarChart, GrowthCurveChart } from '../components/Charts';
+import { VoiceEntryButton } from '../components/VoiceEntryButton';
+import type { QuickActionKind } from '../components/QuickActionSheet';
+
+const QuickActionSheet = lazy(() =>
+  import('../components/QuickActionSheet').then((m) => ({ default: m.QuickActionSheet }))
+);
 
 export function Dashboard({
   lang,
@@ -70,6 +77,8 @@ export function Dashboard({
   onRefresh: () => Promise<void>;
 }) {
   const [quickKind, setQuickKind] = useState<QuickActionKind>(null);
+  const [voiceCount, setVoiceCount] = useState<number | null>(null);
+  const [completedChecklistIds, setCompletedChecklistIds] = useState<string[]>(() => getCompletedToday());
   const [showNewBatch, setShowNewBatch] = useState(false);
   const [name, setName] = useState('');
   const [breed, setBreed] = useState('Pure Gavran / Desi');
@@ -229,6 +238,14 @@ export function Dashboard({
         </button>
       </div>
 
+      <VoiceEntryButton
+        onParsed={(res) => {
+          const mappedKind: QuickActionKind = res.kind === 'feed' ? 'feed_cost' : res.kind;
+          setVoiceCount(res.count > 0 ? res.count : null);
+          setQuickKind(mappedKind);
+        }}
+      />
+
       {/* Hero Summary */}
       <div className="hero-summary">
         <div className="hero-stat">
@@ -362,6 +379,7 @@ export function Dashboard({
             {metricsList.map((m) => {
               const cyclePct = Math.min(100, Math.round((m.ageDays / (m.batch.target_sale_days || 85)) * 100));
               const econ = computeBatchEconomics(m);
+              const forecast = forecastBatchFinish(m);
               return (
                 <div key={m.batch.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -379,6 +397,10 @@ export function Dashboard({
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', color: 'var(--muted)', marginTop: 4 }}>
                     <span>Wt: {m.latestWeightG}g (target {m.targetWeightG}g)</span>
                     <span>Feed: {m.totalFeedKg.toFixed(1)}kg • Invested: {formatINR(m.totalExpense)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.73rem', color: 'var(--primary-dark, var(--primary))', marginTop: 3, fontWeight: 600 }}>
+                    <span>Optimal Sale: {forecast.optimalSaleDate}</span>
+                    <span>Feed Needed: {forecast.feedNeededKg.toFixed(1)}kg</span>
                   </div>
                   <div
                     style={{
@@ -420,8 +442,59 @@ export function Dashboard({
               );
             })}
           </div>
+          {activeMetrics[0] && (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--muted)', marginBottom: 6 }}>
+                {activeMetrics[0].batch.name} — {lang === 'hi' ? 'वज़न और वृद्धि ग्राफ' : 'Growth Curve'}
+              </div>
+              <GrowthCurveChart
+                ageDays={activeMetrics[0].ageDays}
+                actualWeightG={activeMetrics[0].latestWeightG}
+                targetWeightG={activeMetrics[0].targetWeightG}
+              />
+            </div>
+          )}
         </Card>
       )}
+
+      {/* Today's Farm Checklist */}
+      {metricsList.length > 0 && (() => {
+        const primaryAge = activeMetrics[0]?.ageDays ?? metricsList[0]?.ageDays ?? 0;
+        const hasHydro = data.hydroponic_trays.some((tr) => !tr.deleted);
+        const tasks = getDailyChecklistTasks(primaryAge, hasHydro);
+        const doneCount = tasks.filter((task) => completedChecklistIds.includes(task.id)).length;
+        return (
+          <Card
+            title={
+              <>
+                <CheckCircle2 size={18} color="var(--primary)" />
+                {lang === 'hi' ? 'आज की फार्म चेकलिस्ट' : "Today's Farm Checklist"}
+              </>
+            }
+            right={<Badge tone={doneCount === tasks.length ? 'ok' : 'info'}>{doneCount}/{tasks.length}</Badge>}
+          >
+            <div className="checklist-list">
+              {tasks.map((task) => {
+                const checked = completedChecklistIds.includes(task.id);
+                return (
+                  <label key={task.id} className={`checklist-row${checked ? ' done' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => setCompletedChecklistIds(toggleChecklistTask(task.id))}
+                    />
+                    <span className="checklist-content">
+                      <span className="checklist-title">{lang === 'hi' ? task.titleHi : task.titleEn}</span>
+                      <span className="checklist-sub">{lang === 'hi' ? task.detailHi : task.detailEn}</span>
+                    </span>
+                    <Badge tone="info">{task.slot}</Badge>
+                  </label>
+                );
+              })}
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* 7-Day Visual Pulse & Hydroponics/Orders Summary */}
       {hasAnyData && (
@@ -457,15 +530,31 @@ export function Dashboard({
         </div>
       )}
 
-      <QuickActionSheet
-        kind={quickKind}
-        lang={lang}
-        batches={data.batches}
-        parties={data.parties}
-        inventory={data.inventory}
-        onClose={() => setQuickKind(null)}
-        onSaved={onRefresh}
-      />
+      {quickKind && (
+        <Suspense
+          fallback={
+            <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Loading quick action">
+              <div className="modal-card" style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
+                Loading...
+              </div>
+            </div>
+          }
+        >
+          <QuickActionSheet
+            kind={quickKind}
+            lang={lang}
+            batches={data.batches}
+            parties={data.parties}
+            inventory={data.inventory}
+            initialCount={voiceCount}
+            onClose={() => {
+              setQuickKind(null);
+              setVoiceCount(null);
+            }}
+            onSaved={onRefresh}
+          />
+        </Suspense>
+      )}
 
       {qrModalMetrics && (() => {
         const shareUrl = buildBatchShareUrl(qrModalMetrics.batch.id);

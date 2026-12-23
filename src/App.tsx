@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BookOpen, Home, Languages, RefreshCw, ShieldCheck, ShoppingBag, Sprout } from 'lucide-react';
 import type { FarmData, Language } from './types';
 import { t } from './lib/i18n';
@@ -12,12 +12,23 @@ import {
 } from './lib/poultry';
 import { getSyncConfig, syncWithCloudOrServer } from './lib/sync';
 import { subscribeLiveServerUpdates } from './api';
-import { CustomerPortal } from './components/CustomerPortal';
-import { Dashboard } from './screens/Dashboard';
-import { Entry } from './screens/Entry';
-import { Health } from './screens/Health';
-import { Sales } from './screens/Sales';
-import { Money } from './screens/Money';
+
+const CustomerPortal = lazy(() => import('./components/CustomerPortal'));
+const Dashboard = lazy(() =>
+  import('./screens/Dashboard').then((m) => ({ default: m.Dashboard }))
+);
+const Entry = lazy(() =>
+  import('./screens/Entry').then((m) => ({ default: m.Entry }))
+);
+const Health = lazy(() =>
+  import('./screens/Health').then((m) => ({ default: m.Health }))
+);
+const Sales = lazy(() =>
+  import('./screens/Sales').then((m) => ({ default: m.Sales }))
+);
+const Money = lazy(() =>
+  import('./screens/Money').then((m) => ({ default: m.Money }))
+);
 
 const EMPTY_DATA: FarmData = {
   batches: [],
@@ -125,7 +136,7 @@ export default function App() {
   }
 
   function toggleLang() {
-    const next: Language = lang === 'en' ? 'hi' : 'en';
+    const next: Language = lang === 'en' ? 'hi' : lang === 'hi' ? 'mr' : 'en';
     setLang(next);
     localStorage.setItem('gavran_lang_v2', next);
   }
@@ -161,39 +172,43 @@ export default function App() {
     [data, metricsList, ledgers]
   );
 
+  const portalLoadingShell = (
+    <div className="app-shell">
+      <header className="topbar">
+        <div>
+          <div className="topbar-title">Know Your Gavran Bird</div>
+          <div className="topbar-sub">Farm-to-Table Batch Traceability</div>
+        </div>
+        <button type="button" className="pill-btn" onClick={closeCustomerPortal}>
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span>Return to Farm App</span>
+        </button>
+      </header>
+      <main className="main-content">
+        <section className="card">
+          <div style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
+            Loading verified batch traceability record...
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+
   const activePortalBatchId = previewBatchId || urlBatchId;
   if (activePortalBatchId) {
     if (!localReady && !previewBatchId) {
-      return (
-        <div className="app-shell">
-          <header className="topbar">
-            <div>
-              <div className="topbar-title">Know Your Gavran Bird</div>
-              <div className="topbar-sub">Farm-to-Table Batch Traceability</div>
-            </div>
-            <button type="button" className="pill-btn" onClick={closeCustomerPortal}>
-              <ArrowLeft size={16} aria-hidden="true" />
-              <span>Return to Farm App</span>
-            </button>
-          </header>
-          <main className="main-content">
-            <section className="card">
-              <div style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
-                Loading verified batch traceability record...
-              </div>
-            </section>
-          </main>
-        </div>
-      );
+      return portalLoadingShell;
     }
 
     return (
-      <CustomerPortal
-        batchId={activePortalBatchId}
-        data={data}
-        metrics={metricsList.find((m) => m.batch.id === activePortalBatchId)}
-        onCloseToFarm={closeCustomerPortal}
-      />
+      <Suspense fallback={portalLoadingShell}>
+        <CustomerPortal
+          batchId={activePortalBatchId}
+          data={data}
+          metrics={metricsList.find((m) => m.batch.id === activePortalBatchId)}
+          onCloseToFarm={closeCustomerPortal}
+        />
+      </Suspense>
     );
   }
 
@@ -220,77 +235,87 @@ export default function App() {
       </header>
 
       <main className="main-content">
-        {tab === 'home' && (
-          <Dashboard
-            lang={lang}
-            data={data}
-            metricsList={metricsList}
-            alerts={alerts}
-            balances={balances}
-            eggSummary={eggSummary}
-            onNavigate={navigate}
-            onPreviewBatch={(id) => setPreviewBatchId(id)}
-            onRefresh={refresh}
-          />
-        )}
-        {tab === 'orders' && (
-          <Sales
-            lang={lang}
-            initialSub={subTab}
-            batches={data.batches}
-            parties={data.parties}
-            orders={data.orders}
-            ledgers={ledgers}
-            transactions={data.transactions}
-            onRefresh={refresh}
-          />
-        )}
-        {tab === 'flock' && (
-          <Entry
-            lang={lang}
-            initialSub={subTab}
-            batches={data.batches}
-            logs={data.daily_logs}
-            eggLogs={data.egg_logs}
-            incubatorBatches={data.incubator_batches}
-            eggSummary={eggSummary}
-            inventory={data.inventory}
-            hydroTrays={data.hydroponic_trays}
-            hydroCalls={data.hydroponic_calls}
-            mediaItems={data.media_items}
-            onRefresh={refresh}
-          />
-        )}
-        {tab === 'health' && (
-          <Health
-            lang={lang}
-            initialSub={subTab}
-            data={data}
-            batches={data.batches}
-            logs={data.daily_logs}
-            healthEvents={data.health_events}
-            inventory={data.inventory}
-            visitorLogs={data.visitor_logs}
-            iotDevices={data.iot_devices}
-            iotReadings={data.iot_readings}
-            liveConnected={liveConnected}
-            onRefresh={refresh}
-          />
-        )}
-        {tab === 'money' && (
-          <Money
-            lang={lang}
-            data={data}
-            metricsList={metricsList}
-            eggSummary={eggSummary}
-            batches={data.batches}
-            parties={data.parties}
-            transactions={data.transactions}
-            staffAttendance={data.staff_attendance}
-            balances={balances}
-            onRefresh={refresh}
-          />
-        )}
+        <Suspense
+          fallback={
+            <section className="card">
+              <div style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
+                Loading...
+              </div>
+            </section>
+          }
+        >
+          {tab === 'home' && (
+            <Dashboard
+              lang={lang}
+              data={data}
+              metricsList={metricsList}
+              alerts={alerts}
+              balances={balances}
+              eggSummary={eggSummary}
+              onNavigate={navigate}
+              onPreviewBatch={(id) => setPreviewBatchId(id)}
+              onRefresh={refresh}
+            />
+          )}
+          {tab === 'orders' && (
+            <Sales
+              lang={lang}
+              initialSub={subTab}
+              batches={data.batches}
+              parties={data.parties}
+              orders={data.orders}
+              ledgers={ledgers}
+              transactions={data.transactions}
+              onRefresh={refresh}
+            />
+          )}
+          {tab === 'flock' && (
+            <Entry
+              lang={lang}
+              initialSub={subTab}
+              batches={data.batches}
+              logs={data.daily_logs}
+              eggLogs={data.egg_logs}
+              incubatorBatches={data.incubator_batches}
+              eggSummary={eggSummary}
+              inventory={data.inventory}
+              hydroTrays={data.hydroponic_trays}
+              hydroCalls={data.hydroponic_calls}
+              mediaItems={data.media_items}
+              onRefresh={refresh}
+            />
+          )}
+          {tab === 'health' && (
+            <Health
+              lang={lang}
+              initialSub={subTab}
+              data={data}
+              batches={data.batches}
+              logs={data.daily_logs}
+              healthEvents={data.health_events}
+              inventory={data.inventory}
+              visitorLogs={data.visitor_logs}
+              iotDevices={data.iot_devices}
+              iotReadings={data.iot_readings}
+              liveConnected={liveConnected}
+              onRefresh={refresh}
+            />
+          )}
+          {tab === 'money' && (
+            <Money
+              lang={lang}
+              data={data}
+              metricsList={metricsList}
+              eggSummary={eggSummary}
+              batches={data.batches}
+              parties={data.parties}
+              transactions={data.transactions}
+              staffAttendance={data.staff_attendance}
+              balances={balances}
+              onRefresh={refresh}
+            />
+          )}
+        </Suspense>
       </main>
 
       <nav className="bottom-nav">

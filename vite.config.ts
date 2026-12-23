@@ -16,6 +16,23 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    emptyOutDir: true
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (/[/\\]node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) {
+            return 'vendor-react';
+          }
+          if (/[/\\]node_modules[/\\]lucide-react[/\\]/.test(id)) {
+            return 'vendor-icons';
+          }
+          if (/[/\\]node_modules[/\\](qrcode|dijkstrajs|encode-utf8)[/\\]/.test(id)) {
+            return 'vendor-qrcode';
+          }
+          return 'vendor';
+        }
+      }
+    }
   }
 });

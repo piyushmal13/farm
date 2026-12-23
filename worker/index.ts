@@ -83,7 +83,7 @@ async function handlePublicBatch(url: URL, env: Env): Promise<Response> {
   const batch = await env.DB.prepare(
     `SELECT id, name, breed, hatch_date, shed, status
      FROM batches
-     WHERE id = ? AND deleted = 0`
+     WHERE id = ? AND COALESCE(deleted, 0) = 0`
   )
     .bind(batchId)
     .first<{
@@ -203,6 +203,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'gavran-farm-cloud-worker',
+        version: '2.0.0',
         tables: Object.keys(SYNC_TABLES).length,
         protectedByPin: Boolean(env.FARM_SYNC_PIN),
         timestamp: new Date().toISOString()

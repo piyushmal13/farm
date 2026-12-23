@@ -12,6 +12,7 @@ export function QuickActionSheet({
   batches,
   parties,
   inventory,
+  initialCount,
   onClose,
   onSaved
 }: {
@@ -20,25 +21,29 @@ export function QuickActionSheet({
   batches: Batch[];
   parties: Party[];
   inventory: InventoryItem[];
+  initialCount?: number | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
   const activeBatches = batches.filter((b) => !b.deleted);
   const [batchId, setBatchId] = useState(activeBatches[0]?.id || '');
+  const prefillStr = initialCount && initialCount > 0 ? String(initialCount) : '';
 
   // Dead state
-  const [deadCount, setDeadCount] = useState('1');
+  const [deadCount, setDeadCount] = useState(kind === 'dead' && prefillStr ? prefillStr : '1');
   const [deadCause, setDeadCause] = useState<MortalityCause>('unknown');
 
   // Eggs state
-  const [eggsLaid, setEggsLaid] = useState('');
+  const [eggsLaid, setEggsLaid] = useState(kind === 'eggs' && prefillStr ? prefillStr : '');
   const [eggsCracked, setEggsCracked] = useState('0');
   const [eggsSold, setEggsSold] = useState('0');
   const [eggRate, setEggRate] = useState('12');
 
   // Feed / Investment state
-  const [feedMode, setFeedMode] = useState<'feed_used' | 'invest'>('invest');
-  const [feedKg, setFeedKg] = useState('10');
+  const [feedMode, setFeedMode] = useState<'feed_used' | 'invest'>(
+    kind === 'feed_cost' && prefillStr ? 'feed_used' : 'invest'
+  );
+  const [feedKg, setFeedKg] = useState(kind === 'feed_cost' && prefillStr ? prefillStr : '10');
   const [investCategory, setInvestCategory] = useState('Feed Purchase');
   const [investAmount, setInvestAmount] = useState('');
   const [investNote, setInvestNote] = useState('');
@@ -46,7 +51,7 @@ export function QuickActionSheet({
 
   // Quick Sell state
   const [sellItem, setSellItem] = useState<'eggs' | 'chicken_kg' | 'chicken_pcs'>('chicken_kg');
-  const [sellQty, setSellQty] = useState('');
+  const [sellQty, setSellQty] = useState(kind === 'sell' && prefillStr ? prefillStr : '');
   const [sellRate, setSellRate] = useState('350');
   const [sellPartyId, setSellPartyId] = useState('');
   const [sellPaid, setSellPaid] = useState('');
