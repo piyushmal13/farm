@@ -9,6 +9,7 @@
     "dev:client": "vite",
     "dev:server": "node server/index.js",
     "build": "tsc --noEmit && vite build",
+    "build:worker": "esbuild worker/index.ts --bundle --format=esm --outfile=dist-worker/index.js",
     "start": "NODE_ENV=production node server/index.js",
     "preview": "vite preview --host 0.0.0.0",
     "cap:sync": "npm run build && npx cap sync android"
@@ -28,6 +29,7 @@
     "@types/react-dom": "^19.0.2",
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.6"
   }

@@ -23,8 +23,8 @@ export function CashflowBarChart({
 
   return (
     <div style={{ width: '100%' }}>
-      <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-        <line x1="0" y1={plotH + 10} x2={width} y2={plotH + 10} stroke="#d8e2d5" strokeWidth="1" />
+      <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="10-day income, expense, and egg trend">
+        <line x1="0" y1={plotH + 10} x2={width} y2={plotH + 10} stroke="#D1DFCE" strokeWidth="1" />
         {data.map((d, idx) => {
           const x = idx * slotW + 4;
           const barW = Math.max(4, slotW / 2 - 5);
@@ -38,8 +38,8 @@ export function CashflowBarChart({
                 width={barW}
                 height={incH}
                 rx="2"
-                fill="#16a34a"
-                opacity="0.88"
+                fill="#15803D"
+                opacity="0.9"
               />
               <rect
                 x={x + barW + 2}
@@ -47,15 +47,15 @@ export function CashflowBarChart({
                 width={barW}
                 height={expH}
                 rx="2"
-                fill="#dc2626"
-                opacity="0.78"
+                fill="#DC2626"
+                opacity="0.82"
               />
               <text
                 x={idx * slotW + slotW / 2}
                 y={height - 5}
                 textAnchor="middle"
                 fontSize="8.5"
-                fill="#526356"
+                fill="#4B5E52"
               >
                 {d.date.slice(5)}
               </text>
@@ -65,18 +65,18 @@ export function CashflowBarChart({
         {data.some((d) => d.eggs > 0) && (
           <polyline
             fill="none"
-            stroke="#d97706"
-            strokeWidth="2"
+            stroke="#A16207"
+            strokeWidth="2.2"
             strokeLinecap="round"
             strokeLinejoin="round"
             points={eggPoints}
           />
         )}
       </svg>
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--muted)', marginTop: 4 }}>
-        <span>🟢 Income ({formatINR(data.reduce((s, d) => s + d.income, 0))})</span>
-        <span>🔴 Expense ({formatINR(data.reduce((s, d) => s + d.expense, 0))})</span>
-        <span>🟠 Eggs ({data.reduce((s, d) => s + d.eggs, 0)})</span>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8, fontSize: '0.73rem', color: 'var(--muted)', marginTop: 6 }}>
+        <span><span className="swatch" style={{ background: '#15803D' }} />Income ({formatINR(data.reduce((s, d) => s + d.income, 0))})</span>
+        <span><span className="swatch" style={{ background: '#DC2626' }} />Expense ({formatINR(data.reduce((s, d) => s + d.expense, 0))})</span>
+        <span><span className="swatch" style={{ background: '#A16207' }} />Eggs ({data.reduce((s, d) => s + d.eggs, 0)})</span>
       </div>
     </div>
   );
@@ -84,7 +84,7 @@ export function CashflowBarChart({
 
 export function HorizontalBreakdown({
   items,
-  color = '#b91c1c',
+  color = '#DC2626',
   unit = ''
 }: {
   items: { label: string; value: number }[];
@@ -93,14 +93,14 @@ export function HorizontalBreakdown({
 }) {
   const max = Math.max(1, ...items.map((i) => i.value));
   return (
-    <div className="list-stack" style={{ gap: 6 }}>
+    <div className="list-stack" style={{ gap: 8 }}>
       {items.map((item) => (
         <div key={item.label}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', fontWeight: 600 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', fontWeight: 600 }}>
             <span>{item.label}</span>
             <span>{item.value}{unit}</span>
           </div>
-          <div style={{ height: 7, background: 'var(--surface-alt)', borderRadius: 99, overflow: 'hidden', marginTop: 3 }}>
+          <div style={{ height: 8, background: 'var(--surface-alt)', borderRadius: 99, overflow: 'hidden', marginTop: 4 }}>
             <div
               style={{
                 width: `${Math.max(4, (item.value / max) * 100)}%`,

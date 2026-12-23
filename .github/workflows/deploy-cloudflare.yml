@@ -1,0 +1,32 @@
+name: Deploy Cloudflare Worker + D1 Cloud Backend (Optional Free Tier)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'worker/**'
+      - 'wrangler.jsonc'
+
+jobs:
+  deploy-worker:
+    if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - name: Provision D1 & Apply Schema
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          DB_ID=$(npx wrangler d1 list --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const m=d.find(x=>x.name==='gavran-farm-db'); if(m) console.log(m.uuid);")
+          if [ -z "$DB_ID" ]; then
+            DB_ID=$(npx wrangler d1 create gavran-farm-db --json | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).uuid)")
+          fi
+          sed -i "s/REPLACE_WITH_D1_ID/$DB_ID/" wrangler.jsonc
+          npx wrangler d1 execute gavran-farm-db --remote --file=worker/schema.sql
+          npx wrangler deploy

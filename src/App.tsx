@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Home, Languages, PlusSquare, RefreshCw, ShoppingBag, Syringe, Thermometer } from 'lucide-react';
 import type { FarmData, Language } from './types';
 import { t } from './lib/i18n';
@@ -10,7 +10,7 @@ import {
   computeEggSummary,
   computePartyLedgers
 } from './lib/poultry';
-import { syncWithPhoneServer } from './lib/sync';
+import { getSyncConfig, syncWithCloudOrServer } from './lib/sync';
 import { subscribeLiveServerUpdates } from './api';
 import { Dashboard } from './screens/Dashboard';
 import { Entry } from './screens/Entry';
@@ -29,6 +29,7 @@ const EMPTY_DATA: FarmData = {
   parties: [],
   orders: [],
   transactions: [],
+  staff_attendance: [],
   hydroponic_trays: [],
   hydroponic_calls: [],
   visitor_logs: [],
@@ -46,26 +47,53 @@ export default function App() {
   const [data, setData] = useState<FarmData>(EMPTY_DATA);
   const [syncing, setSyncing] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
+  const autoSyncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const refresh = useCallback(async () => {
+  const loadLocal = useCallback(async () => {
     await seedStarterDataIfEmpty();
     const all = await loadAllData();
     setData(all);
   }, []);
 
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
+  const triggerCloudSync = useCallback(async () => {
+    const cfg = getSyncConfig();
+    if (!cfg.serverUrl && !cfg.googleSyncUrl && window.location.hostname.endsWith('github.io')) {
+      return;
+    }
+    const res = await syncWithCloudOrServer();
+    if (res.ok) {
+      setLiveConnected(true);
+      const all = await loadAllData();
+      setData(all);
+    }
+  }, []);
 
-  // Real-time SSE live multi-phone sync subscription
+  const refresh = useCallback(async () => {
+    await loadLocal();
+    if (autoSyncTimer.current) clearTimeout(autoSyncTimer.current);
+    autoSyncTimer.current = setTimeout(() => {
+      if (navigator.onLine) triggerCloudSync();
+    }, 800);
+  }, [loadLocal, triggerCloudSync]);
+
+  useEffect(() => {
+    loadLocal().then(() => {
+      if (navigator.onLine) triggerCloudSync();
+    });
+    const onOnline = () => triggerCloudSync();
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      if (autoSyncTimer.current) clearTimeout(autoSyncTimer.current);
+    };
+  }, [loadLocal, triggerCloudSync]);
+
   useEffect(() => {
     const unsubscribe = subscribeLiveServerUpdates(async () => {
-      setLiveConnected(true);
-      const res = await syncWithPhoneServer();
-      if (res.ok) await refresh();
+      await triggerCloudSync();
     });
     return unsubscribe;
-  }, [refresh]);
+  }, [triggerCloudSync]);
 
   function navigate(nextTab: string, nextSub?: string) {
     setTab(nextTab);
@@ -80,11 +108,7 @@ export default function App() {
 
   async function quickSync() {
     setSyncing(true);
-    const res = await syncWithPhoneServer();
-    if (res.ok) {
-      setLiveConnected(true);
-      await refresh();
-    }
+    await triggerCloudSync();
     setSyncing(false);
   }
 
@@ -124,7 +148,7 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
-          <button className="pill-btn" onClick={quickSync} title="Sync Phones Now">
+          <button className="pill-btn" onClick={quickSync} title="Sync Cloud Now">
             <RefreshCw size={14} className={syncing ? 'spin' : ''} />
             Sync
           </button>
@@ -196,6 +220,7 @@ export default function App() {
             batches={data.batches}
             parties={data.parties}
             transactions={data.transactions}
+            staffAttendance={data.staff_attendance}
             balances={balances}
             onRefresh={refresh}
           />

@@ -2,7 +2,7 @@ import type { FarmData, SyncMeta } from '../types';
 import { addDaysISO, generateVaccineSchedule, todayISO } from './poultry';
 
 const DB_NAME = 'gavran_farm_os_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 export type TableName = keyof FarmData;
 
@@ -16,6 +16,7 @@ export const TABLES: TableName[] = [
   'parties',
   'orders',
   'transactions',
+  'staff_attendance',
   'hydroponic_trays',
   'hydroponic_calls',
   'visitor_logs',
@@ -216,18 +217,18 @@ export async function seedStarterDataIfEmpty(): Promise<void> {
 
     await putRecord('parties', {
       id: 'party_hotel_1',
-      name: 'Hotel Annapurna Dhaba',
+      name: 'Sample Hotel Buyer (Demo)',
       role: 'buyer_hotel',
-      phone: '9876543210',
-      village: 'Highway Chowk',
-      address: 'Near Bus Stand, Main Road',
-      preferred_items: 'Desi Murgi 1.4kg + Desi Eggs',
+      phone: '',
+      village: 'Main Road',
+      address: '',
+      preferred_items: 'Desi Murgi + Desi Eggs',
       regular_rate: 360,
       credit_limit: 15000,
       opening_balance: 0,
       last_visit_date: today,
       next_followup_date: addDaysISO(today, 3),
-      notes: 'Prefers Friday & Sunday morning delivery',
+      notes: 'Replace with your real buyer contact',
       updated_at: now,
       device_id: deviceId,
       deleted: 0

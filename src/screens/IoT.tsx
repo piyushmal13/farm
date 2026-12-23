@@ -8,6 +8,7 @@ import {
   Flame,
   Power,
   RefreshCw,
+  Shield,
   Smartphone,
   Thermometer,
   Upload,
@@ -22,10 +23,11 @@ import {
   getSyncConfig,
   importFullBackupJson,
   saveSyncConfig,
-  syncWithGoogleSheets,
-  syncWithPhoneServer
+  syncWithCloudOrServer,
+  syncWithGoogleSheets
 } from '../lib/sync';
 import { Badge, Card } from '../ui';
+import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 
 export function IoT({
   lang,
@@ -54,18 +56,21 @@ export function IoT({
 
   const initialCfg = getSyncConfig();
   const [serverUrl, setServerUrl] = useState(initialCfg.serverUrl);
+  const [farmPin, setFarmPin] = useState(initialCfg.farmPin);
   const [googleSyncUrl, setGoogleSyncUrl] = useState(initialCfg.googleSyncUrl);
   const [lanUrls, setLanUrls] = useState<string[]>([]);
-  const [connectedPhones, setConnectedPhones] = useState(0);
   const [syncStatus, setSyncStatus] = useState('');
+  const [modalConfig, setModalConfig] = useState<ActionModalConfig | null>(null);
 
   useEffect(() => {
-    const base = serverUrl.replace(/\/+$/, '');
+    const base = serverUrl.trim().replace(/\/+$/, '');
+    if (!base && (window.location.hostname.endsWith('github.io') || window.location.protocol === 'capacitor:')) {
+      return;
+    }
     fetch(`${base}/api/health`)
       .then((r) => r.json())
       .then((j) => {
         if (Array.isArray(j.lanUrls)) setLanUrls(j.lanUrls);
-        if (typeof j.connectedPhones === 'number') setConnectedPhones(j.connectedPhones);
       })
       .catch(() => {});
   }, [serverUrl]);
@@ -131,27 +136,27 @@ export function IoT({
     await onRefresh();
   }
 
-  async function handlePhoneSync() {
-    saveSyncConfig({ serverUrl, googleSyncUrl });
+  async function handleCloudSync() {
+    saveSyncConfig({ serverUrl, farmPin, googleSyncUrl });
     setSyncStatus('Syncing...');
-    const res = await syncWithPhoneServer(serverUrl);
+    const res = await syncWithCloudOrServer(serverUrl);
     if (res.ok) {
-      setSyncStatus(`Synced! Pushed ${res.pushed}, Pulled ${res.pulled}`);
+      setSyncStatus(`Cloud Synced! Pushed ${res.pushed}, Pulled ${res.pulled}`);
       await onRefresh();
     } else {
-      setSyncStatus(`Offline / Unreachable: ${res.error}`);
+      setSyncStatus(res.error || 'Sync failed');
     }
   }
 
   async function handleGoogleSync() {
-    saveSyncConfig({ serverUrl, googleSyncUrl });
+    saveSyncConfig({ serverUrl, farmPin, googleSyncUrl });
     setSyncStatus('Syncing Google Sheet + Drive...');
     const res = await syncWithGoogleSheets();
     if (res.ok) {
       setSyncStatus(`Google Sync OK! Pushed ${res.pushed}, Pulled ${res.pulled}`);
       await onRefresh();
     } else {
-      setSyncStatus(`Google Sync error: ${res.error}`);
+      setSyncStatus(res.error || 'Google Sync error');
     }
   }
 
@@ -175,12 +180,19 @@ export function IoT({
     await onRefresh();
   }
 
-  async function handleResetDemo() {
-    if (!window.confirm('Clear all local data and reset starter demo?')) return;
-    await clearAllLocalData();
-    localStorage.removeItem('gavran_seeded_v2');
-    await seedStarterDataIfEmpty();
-    await onRefresh();
+  function handleResetDemo() {
+    setModalConfig({
+      title: 'Reset All Local Farm Data?',
+      subtitle: 'Export a JSON backup first if you want to keep current entries. This clears local storage and reloads clean starter templates.',
+      confirmLabel: 'Reset Data',
+      danger: true,
+      onConfirm: async () => {
+        await clearAllLocalData();
+        localStorage.removeItem('gavran_seeded_v2');
+        await seedStarterDataIfEmpty();
+        await onRefresh();
+      }
+    });
   }
 
   const activeDevices = iotDevices.filter((d) => !d.deleted);
@@ -193,14 +205,14 @@ export function IoT({
 
   function DeviceIcon({ type }: { type: IotDevice['device_type'] }) {
     if (type === 'fogger' || type === 'water_pump') return <Droplets size={16} color="#0369a1" />;
-    if (type === 'heater') return <Flame size={16} color="#dc2626" />;
-    if (type === 'feeder') return <Utensils size={16} color="#b45309" />;
-    if (type === 'fan') return <Fan size={16} color="#16a34a" />;
-    return <Power size={16} color="#14532d" />;
+    if (type === 'heater') return <Flame size={16} color="#DC2626" />;
+    if (type === 'feeder') return <Utensils size={16} color="#A16207" />;
+    if (type === 'fan') return <Fan size={16} color="#15803D" />;
+    return <Power size={16} color="#14532D" />;
   }
 
   return (
-    <div className="list-stack" style={{ gap: 13 }}>
+    <div className="list-stack" style={{ gap: 14 }}>
       <Card
         title={
           <>
@@ -208,7 +220,7 @@ export function IoT({
             {t('iotMonitor', lang)}
           </>
         }
-        right={<Badge tone={liveConnected ? 'ok' : 'info'}>{liveConnected ? 'Live SSE ON' : 'Local'}</Badge>}
+        right={<Badge tone={liveConnected ? 'ok' : 'info'}>{liveConnected ? 'Live Connected' : 'Offline Ready'}</Badge>}
       >
         <div className="list-stack" style={{ marginBottom: 14 }}>
           {relays.map((dev) => (
@@ -222,7 +234,7 @@ export function IoT({
                   </div>
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 4 }}>
+              <div style={{ display: 'flex', gap: 6 }}>
                 {(['on', 'auto', 'off'] as const).map((st) => (
                   <button
                     key={st}
@@ -243,7 +255,7 @@ export function IoT({
               <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Camera size={16} color="var(--primary)" /> {cam.name}
               </div>
-              <Badge tone={cam.stream_url ? 'ok' : 'info'}>{cam.stream_url ? 'Stream Set' : 'Add IP Cam URL'}</Badge>
+              <Badge tone={cam.stream_url ? 'ok' : 'info'}>{cam.stream_url ? 'Stream Active' : 'Camera Ready'}</Badge>
             </div>
             {cam.stream_url ? (
               <img
@@ -253,7 +265,7 @@ export function IoT({
               />
             ) : (
               <div style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: 4 }}>
-                Free CCTV tip: Install free &ldquo;IP Webcam&rdquo; on any old Android phone &amp; paste its http://192.168.x.x:8080/video URL below.
+                Tip: Add any IP Camera / Android &ldquo;IP Webcam&rdquo; MJPEG stream URL below to watch live inside the app.
               </div>
             )}
           </div>
@@ -263,7 +275,7 @@ export function IoT({
           <div className="field"><label>Add Camera / Relay Device</label><input value={newDevName} onChange={(e) => setNewDevName(e.target.value)} placeholder="e.g. Shed 2 Fogger / Gate Cam" required /></div>
           <div className="field"><label>Device Type</label>
             <select value={newDevType} onChange={(e) => setNewDevType(e.target.value as IotDevice['device_type'])}>
-              <option value="camera">IP Camera / Old Phone CCTV</option>
+              <option value="camera">IP Camera / CCTV Stream</option>
               <option value="fogger">Fogger / Sprinkler (फवारा)</option>
               <option value="water_pump">Water Motor / Drinker</option>
               <option value="feeder">Auto Feeder (चारा)</option>
@@ -274,7 +286,7 @@ export function IoT({
           {newDevType === 'camera' ? (
             <div className="field form-full"><label>MJPEG / Snapshot Stream URL</label><input value={newStreamUrl} onChange={(e) => setNewStreamUrl(e.target.value)} placeholder="http://192.168.x.x:8080/video" /></div>
           ) : (
-            <div className="field form-full"><label>Auto Rule JSON</label><input value={newDevRule} onChange={(e) => setNewDevRule(e.target.value)} placeholder='{"tempAbove": 33} or {"schedule":"07:00,17:00"}' /></div>
+            <div className="field form-full"><label>Auto Rule JSON</label><input value={newDevRule} onChange={(e) => setNewDevRule(e.target.value)} placeholder='{"tempAbove": 33}' /></div>
           )}
           <div className="form-full"><button type="submit" className="btn btn-secondary" style={{ width: '100%' }}>+ Add Hardware / Camera</button></div>
         </form>
@@ -303,7 +315,7 @@ export function IoT({
               <div>
                 <div style={{ fontWeight: 700 }}>{r.shed} • {r.temp_c}°C • {r.humidity}% RH</div>
                 <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
-                  Water {r.water_level_pct}% • Feed Hopper {r.hopper_feed_pct}% • NH₃ {r.ammonia_ppm}ppm ({r.source})
+                  Water {r.water_level_pct}% • Feed Hopper {r.hopper_feed_pct}% • NH3 {r.ammonia_ppm}ppm ({r.source})
                 </div>
               </div>
               <Badge tone={r.water_ok ? 'ok' : 'danger'}>{r.recorded_at.slice(11, 16)}</Badge>
@@ -315,8 +327,8 @@ export function IoT({
       <Card
         title={
           <>
-            <Smartphone size={18} color="var(--primary)" />
-            {t('multiPhoneSync', lang)}
+            <Cloud size={18} color="var(--primary)" />
+            {lang === 'hi' ? 'क्लाउड सर्वर व दोनों फोन सिंक (Zero Local Server)' : '100% Free Cloud Backend & Multi-Phone Sync'}
           </>
         }
         right={syncStatus && <Badge tone="info">{syncStatus}</Badge>}
@@ -325,33 +337,45 @@ export function IoT({
           {lanUrls.length > 0 && (
             <div className="alert-item alert-info">
               <div>
-                <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
-                  Host Phone Active ({connectedPhones} live phone(s))! Open on Android / iPhone:
-                </div>
+                <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>Local Bridge URLs:</div>
                 {lanUrls.map((u) => (
                   <div key={u} style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>{u}</div>
                 ))}
-                <div style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: 3 }}>
-                  ESP32 Poll API: <code>/api/iot/poll?shed=Shed+1</code> • Ingest: <code>POST /api/iot/ingest</code>
-                </div>
               </div>
             </div>
           )}
 
           <div className="field">
-            <label>Host Phone Server URL (Blank = this phone, or http://192.168.x.x:4000)</label>
-            <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="http://192.168.43.1:4000" />
+            <label>Cloud Server URL (Cloudflare Worker / Netlify Site URL)</label>
+            <input
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="https://gavran-farm-api.yourname.workers.dev"
+            />
           </div>
-          <button className="btn btn-primary" onClick={handlePhoneSync}>
+          <div className="field">
+            <label><Shield size={12} style={{ verticalAlign: 'middle' }} /> Security Sync PIN (X-Farm-Key, optional)</label>
+            <input
+              type="password"
+              value={farmPin}
+              onChange={(e) => setFarmPin(e.target.value)}
+              placeholder="Secret PIN matching FARM_SYNC_PIN"
+            />
+          </div>
+          <button className="btn btn-primary" onClick={handleCloudSync}>
             <RefreshCw size={16} /> {t('syncNow', lang)}
           </button>
 
           <div className="field" style={{ marginTop: 4 }}>
-            <label>100% Free Google Sheets + Google Drive Apps Script URL</label>
-            <input value={googleSyncUrl} onChange={(e) => setGoogleSyncUrl(e.target.value)} placeholder="https://script.google.com/macros/s/.../exec" />
+            <label>Free Google Sheets + Google Drive Apps Script URL (Zero-Limit Backup)</label>
+            <input
+              value={googleSyncUrl}
+              onChange={(e) => setGoogleSyncUrl(e.target.value)}
+              placeholder="https://script.google.com/macros/s/.../exec"
+            />
           </div>
           <button className="btn btn-secondary" onClick={handleGoogleSync}>
-            <Cloud size={16} /> Sync All 15 Tables + Photos to Free Google Sheet
+            <Cloud size={16} /> Sync All 16 Tables + Photos to Free Google Sheet
           </button>
 
           <div style={{ display: 'flex', gap: 8 }}>
@@ -369,6 +393,41 @@ export function IoT({
           </button>
         </div>
       </Card>
+
+      <Card
+        title={
+          <>
+            <Smartphone size={18} color="var(--primary)" />
+            {lang === 'hi' ? 'Android APK व iPhone (iOS) डाउनलोड लिंक' : 'Android APK & iOS App Install'}
+          </>
+        }
+      >
+        <div className="list-stack">
+          <a
+            href="https://github.com/piyushmal13/farm/releases/latest/download/gavran-farm-os.apk"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-primary"
+          >
+            <Download size={16} /> Download Latest Android APK (GitHub Release)
+          </a>
+          <a
+            href="https://piyushmal13.github.io/farm/"
+            target="_blank"
+            rel="noreferrer"
+            className="btn btn-secondary"
+          >
+            Open Live iOS / Web App (GitHub Pages)
+          </a>
+          <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+            On iPhone (iOS): Open the GitHub Pages or Netlify URL in Safari, tap Share, then choose <strong>Add to Home Screen</strong> to install the full offline app.
+          </div>
+        </div>
+      </Card>
+
+      {modalConfig && (
+        <ActionModal config={modalConfig} onClose={() => setModalConfig(null)} />
+      )}
     </div>
   );
 }

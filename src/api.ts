@@ -2,7 +2,17 @@ import { getSyncConfig } from './lib/sync';
 
 export function subscribeLiveServerUpdates(onUpdate: () => void): () => void {
   const { serverUrl } = getSyncConfig();
-  const base = serverUrl.replace(/\/+$/, '');
+  const base = serverUrl.trim().replace(/\/+$/, '');
+  const isStatic =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.endsWith('github.io') ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'file:');
+
+  if (!base && isStatic) {
+    return () => {};
+  }
+
   let source: EventSource | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
@@ -18,17 +28,17 @@ export function subscribeLiveServerUpdates(onUpdate: () => void): () => void {
             onUpdate();
           }
         } catch {
-          // ignore keepalive/non-json
+          // ignore ping
         }
       };
       source.onerror = () => {
         source?.close();
         if (!stopped) {
-          retryTimer = setTimeout(connect, 10000);
+          retryTimer = setTimeout(connect, 15000);
         }
       };
     } catch {
-      // offline or no server
+      // offline
     }
   };
 
@@ -42,12 +52,17 @@ export function subscribeLiveServerUpdates(onUpdate: () => void): () => void {
 }
 
 export async function sendIotRelayCommand(id: string, state: 'on' | 'off' | 'auto'): Promise<boolean> {
-  const { serverUrl } = getSyncConfig();
-  const base = serverUrl.replace(/\/+$/, '');
+  const { serverUrl, farmPin } = getSyncConfig();
+  const base = serverUrl.trim().replace(/\/+$/, '');
+  if (!base && typeof window !== 'undefined' && (window.location.hostname.endsWith('github.io') || window.location.protocol === 'capacitor:')) {
+    return false;
+  }
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (farmPin) headers['X-Farm-Key'] = farmPin;
     const res = await fetch(`${base}/api/iot/command`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ id, state })
     });
     return res.ok;

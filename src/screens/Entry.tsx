@@ -25,6 +25,7 @@ import {
 import { getDeviceId, getMediaBlob, putRecord, saveMediaBlob } from '../lib/idb';
 import { Badge, Card } from '../ui';
 import { PhotoCounterModal } from '../components/PhotoCounterModal';
+import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -139,6 +140,7 @@ export function Entry({
   const [caption, setCaption] = useState('');
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [inspectingMedia, setInspectingMedia] = useState<MediaItem | null>(null);
+  const [modalConfig, setModalConfig] = useState<ActionModalConfig | null>(null);
 
   useEffect(() => {
     if (!batchId && activeBatches[0]?.id) setBatchId(activeBatches[0].id);
@@ -262,18 +264,26 @@ export function Entry({
     await onRefresh();
   }
 
-  async function updateIncubatorHatch(inc: IncubatorBatch) {
-    const hatched = window.prompt('Enter total chicks hatched:', String(inc.chicks_hatched || inc.eggs_set));
-    if (hatched === null) return;
-    const deviceId = await getDeviceId();
-    await putRecord('incubator_batches', {
-      ...inc,
-      chicks_hatched: Number(hatched) || 0,
-      status: 'hatched',
-      updated_at: new Date().toISOString(),
-      device_id: deviceId
+  function updateIncubatorHatch(inc: IncubatorBatch) {
+    setModalConfig({
+      title: `Record Hatch: ${inc.name}`,
+      subtitle: `${inc.eggs_set} eggs were set on ${inc.set_date}`,
+      confirmLabel: 'Save Hatch Count',
+      fields: [
+        { key: 'hatched', label: 'Chicks Hatched Count', type: 'number', defaultValue: String(inc.chicks_hatched || inc.eggs_set) }
+      ],
+      onConfirm: async (vals) => {
+        const deviceId = await getDeviceId();
+        await putRecord('incubator_batches', {
+          ...inc,
+          chicks_hatched: Number(vals.hatched) || 0,
+          status: 'hatched',
+          updated_at: new Date().toISOString(),
+          device_id: deviceId
+        });
+        await onRefresh();
+      }
     });
-    await onRefresh();
   }
 
   async function handleAddHydroTray(e: React.FormEvent) {
@@ -300,21 +310,26 @@ export function Entry({
     await onRefresh();
   }
 
-  async function harvestHydroTray(tray: HydroponicTray) {
-    const kgStr = window.prompt(
-      `Harvest weight (kg) from ${tray.rack_tray} (${tray.seed_kg}kg seed -> ~${tray.seed_kg * 7}kg fodder):`,
-      String(tray.seed_kg * 7)
-    );
-    if (!kgStr) return;
-    const deviceId = await getDeviceId();
-    await putRecord('hydroponic_trays', {
-      ...tray,
-      actual_harvest_kg: Number(kgStr) || 0,
-      status: 'harvested',
-      updated_at: new Date().toISOString(),
-      device_id: deviceId
+  function harvestHydroTray(tray: HydroponicTray) {
+    setModalConfig({
+      title: `Harvest ${tray.rack_tray}`,
+      subtitle: `${tray.crop} (${tray.seed_kg}kg seed -> ~${tray.seed_kg * 7}kg expected)`,
+      confirmLabel: 'Save Harvest Weight',
+      fields: [
+        { key: 'kg', label: 'Actual Harvest Weight (kg)', type: 'number', defaultValue: String(tray.seed_kg * 7) }
+      ],
+      onConfirm: async (vals) => {
+        const deviceId = await getDeviceId();
+        await putRecord('hydroponic_trays', {
+          ...tray,
+          actual_harvest_kg: Number(vals.kg) || 0,
+          status: 'harvested',
+          updated_at: new Date().toISOString(),
+          device_id: deviceId
+        });
+        await onRefresh();
+      }
     });
-    await onRefresh();
   }
 
   async function toggleTrayMold(tray: HydroponicTray) {
@@ -392,35 +407,45 @@ export function Entry({
 
   async function savePhotoCount(count: number, label: string, markersJson: string) {
     if (!inspectingMedia) return;
+    const targetMedia = inspectingMedia;
     const deviceId = await getDeviceId();
     await putRecord('media_items', {
-      ...inspectingMedia,
+      ...targetMedia,
       counted_objects: count,
       count_label: label,
       markers_json: markersJson,
       updated_at: new Date().toISOString(),
       device_id: deviceId
     });
-    // If counted eggs, offer instant auto-log into egg ledger
-    if (label === 'eggs' && count > 0 && window.confirm(`Add ${count} counted eggs directly to today's Egg Ledger?`)) {
-      await putRecord('egg_logs', {
-        id: `egg_photo_${Date.now()}`,
-        date: todayISO(),
-        batch_id: inspectingMedia.batch_id || batchId,
-        shed: 'Shed 1',
-        laid_count: count,
-        cracked_count: 0,
-        sold_count: 0,
-        home_use_count: 0,
-        incubator_set_count: 0,
-        notes: `Verified from Photo Counter (${inspectingMedia.caption})`,
-        updated_at: new Date().toISOString(),
-        device_id: deviceId,
-        deleted: 0
-      });
-    }
     setInspectingMedia(null);
     await onRefresh();
+
+    if (label === 'eggs' && count > 0) {
+      setModalConfig({
+        title: `Add ${count} Eggs to Today's Ledger?`,
+        subtitle: `Verified from "${targetMedia.caption}"`,
+        confirmLabel: `Add ${count} Eggs`,
+        onConfirm: async () => {
+          const dId = await getDeviceId();
+          await putRecord('egg_logs', {
+            id: `egg_photo_${Date.now()}`,
+            date: todayISO(),
+            batch_id: targetMedia.batch_id || batchId,
+            shed: 'Shed 1',
+            laid_count: count,
+            cracked_count: 0,
+            sold_count: 0,
+            home_use_count: 0,
+            incubator_set_count: 0,
+            notes: `Verified from Photo Counter (${targetMedia.caption})`,
+            updated_at: new Date().toISOString(),
+            device_id: dId,
+            deleted: 0
+          });
+          await onRefresh();
+        }
+      });
+    }
   }
 
   const storyItems = mediaItems.filter((m) => !m.deleted).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
@@ -781,6 +806,10 @@ export function Entry({
           onClose={() => setInspectingMedia(null)}
           onSaveCount={savePhotoCount}
         />
+      )}
+
+      {modalConfig && (
+        <ActionModal config={modalConfig} onClose={() => setModalConfig(null)} />
       )}
     </div>
   );

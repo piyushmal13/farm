@@ -5,6 +5,7 @@ import { t } from '../lib/i18n';
 import { buildSmsUrl, buildWhatsAppUrl, formatINR, todayISO } from '../lib/poultry';
 import { getDeviceId, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
+import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 
 export function Sales({
   lang,
@@ -70,6 +71,7 @@ export function Sales({
   const [pAddress, setPAddress] = useState('');
   const [pItems, setPItems] = useState('Desi Murgi + Eggs');
   const [pRate, setPRate] = useState('350');
+  const [modalConfig, setModalConfig] = useState<ActionModalConfig | null>(null);
 
   function handleSelectOrderParty(id: string) {
     setOrderPartyId(id);
@@ -151,62 +153,78 @@ export function Sales({
   }
 
   async function updateOrderStatus(ord: FarmOrder, nextStatus: OrderStatus) {
-    const deviceId = await getDeviceId();
-    const now = new Date().toISOString();
-    let txId = ord.converted_tx_id;
-
-    if (nextStatus === 'delivered' && !txId) {
-      const paidStr = window.prompt(
-        `Delivering ${ord.customer_name} (${formatINR(ord.total_amount)}). Total received now (₹)?`,
-        String(ord.total_amount)
-      );
-      if (paidStr === null) return;
-      const paid = Number(paidStr) || 0;
-      txId = `tx_ord_${Date.now()}`;
-      await putRecord('transactions', {
-        id: txId,
-        date: todayISO(),
-        type: 'income',
-        category: `Order: ${ord.item_type}`,
-        batch_id: activeBatches[0]?.id || '',
-        party_id: ord.party_id,
-        order_id: ord.id,
-        account: 'cash',
-        amount: ord.total_amount,
-        paid_amount: paid,
-        quantity: ord.qty,
-        unit: ord.unit,
-        rate: ord.rate,
-        description: `Order #${ord.id.slice(-4)} (${ord.customer_name})`,
-        updated_at: now,
-        device_id: deviceId,
-        deleted: 0
+    if (nextStatus === 'delivered' && !ord.converted_tx_id) {
+      setModalConfig({
+        title: `Deliver & Bill: ${ord.customer_name}`,
+        subtitle: `Total Bill: ${formatINR(ord.total_amount)} (Advance: ${formatINR(ord.advance_paid)})`,
+        confirmLabel: 'Confirm Delivery & Bill',
+        fields: [
+          {
+            key: 'paid',
+            label: 'Cash/UPI Received on Delivery (₹)',
+            type: 'number',
+            defaultValue: String(Math.max(0, ord.total_amount - ord.advance_paid))
+          }
+        ],
+        onConfirm: async (vals) => {
+          const deviceId = await getDeviceId();
+          const now = new Date().toISOString();
+          const paid = (Number(vals.paid) || 0) + (Number(ord.advance_paid) || 0);
+          const txId = `tx_ord_${Date.now()}`;
+          await putRecord('transactions', {
+            id: txId,
+            date: todayISO(),
+            type: 'income',
+            category: `Order: ${ord.item_type}`,
+            batch_id: activeBatches[0]?.id || '',
+            party_id: ord.party_id,
+            order_id: ord.id,
+            account: 'cash',
+            amount: ord.total_amount,
+            paid_amount: paid,
+            quantity: ord.qty,
+            unit: ord.unit,
+            rate: ord.rate,
+            description: `Order #${ord.id.slice(-4)} (${ord.customer_name})`,
+            updated_at: now,
+            device_id: deviceId,
+            deleted: 0
+          });
+          if (ord.item_type === 'desi_eggs') {
+            await putRecord('egg_logs', {
+              id: `egg_ord_${Date.now()}`,
+              date: todayISO(),
+              batch_id: activeBatches[0]?.id || '',
+              shed: 'Shed 1',
+              laid_count: 0,
+              cracked_count: 0,
+              sold_count: Math.round(ord.qty),
+              home_use_count: 0,
+              incubator_set_count: 0,
+              notes: `Sold via Order to ${ord.customer_name}`,
+              updated_at: now,
+              device_id: deviceId,
+              deleted: 0
+            });
+          }
+          await putRecord('orders', {
+            ...ord,
+            status: 'delivered',
+            converted_tx_id: txId,
+            updated_at: now,
+            device_id: deviceId
+          });
+          await onRefresh();
+        }
       });
-
-      if (ord.item_type === 'desi_eggs') {
-        await putRecord('egg_logs', {
-          id: `egg_ord_${Date.now()}`,
-          date: todayISO(),
-          batch_id: activeBatches[0]?.id || '',
-          shed: 'Shed 1',
-          laid_count: 0,
-          cracked_count: 0,
-          sold_count: Math.round(ord.qty),
-          home_use_count: 0,
-          incubator_set_count: 0,
-          notes: `Sold via Order to ${ord.customer_name}`,
-          updated_at: now,
-          device_id: deviceId,
-          deleted: 0
-        });
-      }
+      return;
     }
 
+    const deviceId = await getDeviceId();
     await putRecord('orders', {
       ...ord,
       status: nextStatus,
-      converted_tx_id: txId,
-      updated_at: now,
+      updated_at: new Date().toISOString(),
       device_id: deviceId
     });
     await onRefresh();
@@ -293,35 +311,45 @@ export function Sales({
     await onRefresh();
   }
 
-  async function settlePayment(ledger: PartyLedger) {
-    const amtStr = window.prompt(
-      `Enter payment ${ledger.balance > 0 ? 'received from' : 'paid to'} ${ledger.party.name} (₹):`,
-      String(Math.abs(Math.round(ledger.balance)))
-    );
-    if (!amtStr) return;
-    const amt = Number(amtStr) || 0;
-    if (amt <= 0) return;
-    const deviceId = await getDeviceId();
-    await putRecord('transactions', {
-      id: `tx_${Date.now()}`,
-      date: todayISO(),
-      type: ledger.balance > 0 ? 'payment_in' : 'payment_out',
-      category: 'Khata Settlement',
-      batch_id: '',
-      party_id: ledger.party.id,
-      order_id: '',
-      account: 'cash',
-      amount: amt,
-      paid_amount: amt,
-      quantity: 0,
-      unit: '',
-      rate: 0,
-      description: `Khata settlement: ${ledger.party.name}`,
-      updated_at: new Date().toISOString(),
-      device_id: deviceId,
-      deleted: 0
+  function settlePayment(ledger: PartyLedger) {
+    setModalConfig({
+      title: `Khata Settlement: ${ledger.party.name}`,
+      subtitle: `Current pending: ${formatINR(Math.abs(ledger.balance))} (${ledger.balance > 0 ? 'Receivable' : 'Payable'})`,
+      confirmLabel: 'Save Settlement',
+      fields: [
+        {
+          key: 'amt',
+          label: `${ledger.balance > 0 ? 'Received from' : 'Paid to'} party (₹)`,
+          type: 'number',
+          defaultValue: String(Math.abs(Math.round(ledger.balance)))
+        }
+      ],
+      onConfirm: async (vals) => {
+        const amt = Number(vals.amt) || 0;
+        if (amt <= 0) return;
+        const deviceId = await getDeviceId();
+        await putRecord('transactions', {
+          id: `tx_${Date.now()}`,
+          date: todayISO(),
+          type: ledger.balance > 0 ? 'payment_in' : 'payment_out',
+          category: 'Khata Settlement',
+          batch_id: '',
+          party_id: ledger.party.id,
+          order_id: '',
+          account: 'cash',
+          amount: amt,
+          paid_amount: amt,
+          quantity: 0,
+          unit: '',
+          rate: 0,
+          description: `Khata settlement: ${ledger.party.name}`,
+          updated_at: new Date().toISOString(),
+          device_id: deviceId,
+          deleted: 0
+        });
+        await onRefresh();
+      }
     });
-    await onRefresh();
   }
 
   const orderTotal = (Number(orderQty) || 0) * (Number(orderRate) || 0);
@@ -579,6 +607,9 @@ export function Sales({
             })}
           </div>
         </Card>
+      )}
+      {modalConfig && (
+        <ActionModal config={modalConfig} onClose={() => setModalConfig(null)} />
       )}
     </div>
   );

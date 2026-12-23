@@ -238,6 +238,16 @@ export interface MediaItem extends SyncMeta {
   size_bytes: number;
 }
 
+export interface StaffAttendance extends SyncMeta {
+  date: string;
+  worker_name: string;
+  party_id: string;
+  status: 'present' | 'half' | 'absent';
+  wage_amount: number;
+  advance_paid: number;
+  notes: string;
+}
+
 export interface FarmData {
   batches: Batch[];
   daily_logs: DailyLog[];
@@ -248,6 +258,7 @@ export interface FarmData {
   parties: Party[];
   orders: FarmOrder[];
   transactions: Transaction[];
+  staff_attendance: StaffAttendance[];
   hydroponic_trays: HydroponicTray[];
   hydroponic_calls: HydroponicCall[];
   visitor_logs: VisitorLog[];

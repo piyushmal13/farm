@@ -19,6 +19,7 @@ import {
 import { getDeviceId, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
 import { HorizontalBreakdown } from '../components/Charts';
+import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 
 export function Health({
   lang,
@@ -68,6 +69,7 @@ export function Health({
   const [vFootbath, setVFootbath] = useState(true);
   const [vSpray, setVSpray] = useState(true);
   const [vOtherFarm, setVOtherFarm] = useState(false);
+  const [modalConfig, setModalConfig] = useState<ActionModalConfig | null>(null);
 
   function toggleSymptom(id: string) {
     setSelectedSymptoms((prev) =>
@@ -75,25 +77,31 @@ export function Health({
     );
   }
 
-  async function markVaccineDone(ev: HealthEvent) {
-    const lot = window.prompt('Vaccine Batch / Lot Number (optional):', ev.lot_number || '') ?? '';
-    const treatedStr = window.prompt('How many birds vaccinated?', String(ev.birds_treated || 0));
-    if (treatedStr === null) return;
-    const costStr = window.prompt('Medicine/Vaccine cost in ₹:', String(ev.cost || 0));
-    if (costStr === null) return;
-
-    const deviceId = await getDeviceId();
-    await putRecord('health_events', {
-      ...ev,
-      status: 'done',
-      done_date: todayISO(),
-      lot_number: lot.trim(),
-      birds_treated: Number(treatedStr) || 0,
-      cost: Number(costStr) || 0,
-      updated_at: new Date().toISOString(),
-      device_id: deviceId
+  function markVaccineDone(ev: HealthEvent) {
+    setModalConfig({
+      title: `Complete Vaccination: ${ev.name}`,
+      subtitle: `Scheduled ${ev.scheduled_date} • ${ev.dose} (${ev.route})`,
+      confirmLabel: 'Mark Completed',
+      fields: [
+        { key: 'lot', label: 'Vaccine Batch / Lot Number', defaultValue: ev.lot_number || '', placeholder: 'Optional lot code' },
+        { key: 'birds', label: 'Birds Vaccinated Count', type: 'number', defaultValue: String(ev.birds_treated || 0) },
+        { key: 'cost', label: 'Vaccine / Medicine Cost (₹)', type: 'number', defaultValue: String(ev.cost || 0) }
+      ],
+      onConfirm: async (vals) => {
+        const deviceId = await getDeviceId();
+        await putRecord('health_events', {
+          ...ev,
+          status: 'done',
+          done_date: todayISO(),
+          lot_number: (vals.lot || '').trim(),
+          birds_treated: Number(vals.birds) || 0,
+          cost: Number(vals.cost) || 0,
+          updated_at: new Date().toISOString(),
+          device_id: deviceId
+        });
+        await onRefresh();
+      }
     });
-    await onRefresh();
   }
 
   async function handleAddStock(e: React.FormEvent) {
@@ -382,7 +390,7 @@ export function Health({
                 Vehicle/Hands Sanitized
               </button>
               <button type="button" className={`chip-btn ${vOtherFarm ? 'selected' : ''}`} onClick={() => setVOtherFarm(!vOtherFarm)}>
-                ⚠️ Visited Other Farm (48h)
+                Visited Other Farm (48h Risk)
               </button>
             </div>
             <div className="form-full">
@@ -420,6 +428,10 @@ export function Health({
             ))}
           </div>
         </Card>
+      )}
+
+      {modalConfig && (
+        <ActionModal config={modalConfig} onClose={() => setModalConfig(null)} />
       )}
     </div>
   );

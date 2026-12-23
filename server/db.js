@@ -175,6 +175,19 @@ export const TABLE_SCHEMAS = {
     device_id: 'TEXT NOT NULL',
     deleted: 'INTEGER NOT NULL DEFAULT 0'
   },
+  staff_attendance: {
+    id: 'TEXT PRIMARY KEY',
+    date: 'TEXT NOT NULL',
+    worker_name: 'TEXT NOT NULL',
+    party_id: "TEXT DEFAULT ''",
+    status: "TEXT NOT NULL DEFAULT 'present'",
+    wage_amount: 'REAL NOT NULL DEFAULT 0',
+    advance_paid: 'REAL NOT NULL DEFAULT 0',
+    notes: "TEXT DEFAULT ''",
+    updated_at: 'TEXT NOT NULL',
+    device_id: 'TEXT NOT NULL',
+    deleted: 'INTEGER NOT NULL DEFAULT 0'
+  },
   hydroponic_trays: {
     id: 'TEXT PRIMARY KEY',
     rack_tray: 'TEXT NOT NULL',

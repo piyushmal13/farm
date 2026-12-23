@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, Download, Wallet } from 'lucide-react';
+import { BookOpen, Download, Users, Wallet } from 'lucide-react';
 import type {
   AccountBalances,
   Batch,
@@ -8,6 +8,7 @@ import type {
   FarmData,
   Language,
   Party,
+  StaffAttendance,
   Transaction
 } from '../types';
 import { t } from '../lib/i18n';
@@ -24,6 +25,7 @@ export function Money({
   batches,
   parties,
   transactions,
+  staffAttendance,
   balances,
   onRefresh
 }: {
@@ -34,6 +36,7 @@ export function Money({
   batches: Batch[];
   parties: Party[];
   transactions: Transaction[];
+  staffAttendance: StaffAttendance[];
   balances: AccountBalances;
   onRefresh: () => Promise<void>;
 }) {
@@ -46,6 +49,12 @@ export function Money({
   const [paidAmount, setPaidAmount] = useState('');
   const [desc, setDesc] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
+
+  // Staff attendance / Hajri state
+  const [workerName, setWorkerName] = useState('');
+  const [workerStatus, setWorkerStatus] = useState<StaffAttendance['status']>('present');
+  const [wageAmt, setWageAmt] = useState('400');
+  const [advPaid, setAdvPaid] = useState('0');
 
   async function handleAddExpense(e: React.FormEvent) {
     e.preventDefault();
@@ -78,6 +87,55 @@ export function Money({
     await onRefresh();
   }
 
+  async function handleAddAttendance(e: React.FormEvent) {
+    e.preventDefault();
+    if (!workerName.trim()) return;
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    const wage = workerStatus === 'absent' ? 0 : workerStatus === 'half' ? (Number(wageAmt) || 0) / 2 : Number(wageAmt) || 0;
+    const adv = Number(advPaid) || 0;
+
+    await putRecord('staff_attendance', {
+      id: `att_${Date.now()}`,
+      date,
+      worker_name: workerName.trim(),
+      party_id: '',
+      status: workerStatus,
+      wage_amount: wage,
+      advance_paid: adv,
+      notes: '',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+
+    if (adv > 0) {
+      await putRecord('transactions', {
+        id: `tx_adv_${Date.now()}`,
+        date,
+        type: 'expense',
+        category: 'Labour / Salary',
+        batch_id: '',
+        party_id: '',
+        order_id: '',
+        account: 'cash',
+        amount: adv,
+        paid_amount: adv,
+        quantity: 0,
+        unit: '',
+        rate: 0,
+        description: `Staff Advance/Wage: ${workerName.trim()}`,
+        updated_at: now,
+        device_id: deviceId,
+        deleted: 0
+      });
+    }
+
+    setWorkerName('');
+    setAdvPaid('0');
+    await onRefresh();
+  }
+
   function downloadCsv() {
     const rows = transactions.filter((tx) => !tx.deleted);
     const csv = exportRowsToCsv(rows);
@@ -106,8 +164,13 @@ export function Money({
     })
     .sort((a, b) => b.date.localeCompare(a.date) || b.updated_at.localeCompare(a.updated_at));
 
+  const recentAttendance = staffAttendance
+    .filter((a) => !a.deleted)
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 8);
+
   return (
-    <div className="list-stack" style={{ gap: 13 }}>
+    <div className="list-stack" style={{ gap: 14 }}>
       <div className="kpi-grid">
         <KpiBox label="Cash / नकद" value={formatINR(balances.cash)} />
         <KpiBox label="UPI" value={formatINR(balances.upi)} />
@@ -149,6 +212,44 @@ export function Money({
             <Badge tone="ok">Saved {formatINR(hydroStats.estimatedSavingsInr)}</Badge>
           </div>
         </div>
+      </Card>
+
+      <Card
+        title={
+          <>
+            <Users size={18} color="var(--primary)" />
+            {lang === 'hi' ? 'स्टाफ हाज़िरी व मज़दूरी (Payroll)' : 'Staff Attendance & Wages'}
+          </>
+        }
+      >
+        <form onSubmit={handleAddAttendance} className="form-grid" style={{ marginBottom: 10 }}>
+          <div className="field"><label>Worker Name / कर्मचारी</label><input value={workerName} onChange={(e) => setWorkerName(e.target.value)} required placeholder="Staff name" /></div>
+          <div className="field"><label>Attendance / हाज़िरी</label>
+            <select value={workerStatus} onChange={(e) => setWorkerStatus(e.target.value as StaffAttendance['status'])}>
+              <option value="present">Present (Full Day)</option>
+              <option value="half">Half Day</option>
+              <option value="absent">Absent</option>
+            </select>
+          </div>
+          <div className="field"><label>Daily Wage (₹)</label><input type="number" value={wageAmt} onChange={(e) => setWageAmt(e.target.value)} /></div>
+          <div className="field"><label>Advance / Paid Today (₹)</label><input type="number" value={advPaid} onChange={(e) => setAdvPaid(e.target.value)} /></div>
+          <div className="form-full"><button type="submit" className="btn btn-secondary" style={{ width: '100%' }}>Save Daily Attendance</button></div>
+        </form>
+        {recentAttendance.length > 0 && (
+          <div className="list-stack">
+            {recentAttendance.map((a) => (
+              <div key={a.id} className="row-item">
+                <div>
+                  <div style={{ fontWeight: 700 }}>{a.worker_name} ({a.status})</div>
+                  <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>{a.date} • Wage {formatINR(a.wage_amount)}</div>
+                </div>
+                <Badge tone={a.status === 'present' ? 'ok' : a.status === 'half' ? 'warn' : 'danger'}>
+                  Paid {formatINR(a.advance_paid)}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
 
       <Card
@@ -208,7 +309,7 @@ export function Money({
         }
         right={
           <div style={{ display: 'flex', gap: 6 }}>
-            <select value={filterType} onChange={(e) => setFilterType(e.target.value as 'all' | 'income' | 'expense')} style={{ padding: '4px 8px', borderRadius: 8 }}>
+            <select value={filterType} onChange={(e) => setFilterType(e.target.value as 'all' | 'income' | 'expense')} style={{ padding: '6px 8px', borderRadius: 8 }}>
               <option value="all">All</option>
               <option value="income">Income</option>
               <option value="expense">Expense</option>
@@ -221,7 +322,9 @@ export function Money({
       >
         <div className="list-stack">
           {visibleTx.length === 0 ? (
-            <div style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>No transactions yet.</div>
+            <div style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
+              No transactions recorded yet. Record a sale or expense above to build your ledger.
+            </div>
           ) : (
             visibleTx.map((tx) => {
               const isCredit = tx.type === 'income' || tx.type === 'payment_in';

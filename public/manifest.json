@@ -1,15 +1,16 @@
 {
-  "name": "Gavran Farm OS — Desi Poultry Manager",
+  "name": "Gavran Farm — Desi Poultry & Hydroponics Manager",
   "short_name": "Gavran Farm",
-  "description": "100% Free Local-First Gavran Murgi Palan OS with Trade Book, Vaccines, Media Story & Multi-Phone Sync",
-  "start_url": "/",
+  "description": "Free cloud-synced Gavran Murgi Palan manager for Android, iOS, and Web",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#f6f8f5",
-  "theme_color": "#14532d",
+  "background_color": "#F5F8F4",
+  "theme_color": "#14532D",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"

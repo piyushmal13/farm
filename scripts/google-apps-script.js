@@ -21,6 +21,7 @@ const TABLES = [
   'parties',
   'orders',
   'transactions',
+  'staff_attendance',
   'hydroponic_trays',
   'hydroponic_calls',
   'visitor_logs',
