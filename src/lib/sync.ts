@@ -2,8 +2,8 @@ import type { FarmData } from '../types';
 import { getMediaBlob, loadAllData, mergeRemoteData, saveMediaBlob } from './idb';
 
 export interface SyncConfig {
-  serverUrl: string; // e.g. '' (same origin) or 'http://192.168.43.1:4000'
-  googleSyncUrl: string; // optional Google Apps Script Web App URL
+  serverUrl: string;
+  googleSyncUrl: string;
 }
 
 export function getSyncConfig(): SyncConfig {
@@ -29,7 +29,6 @@ export async function syncWithPhoneServer(serverUrlOverride?: string): Promise<{
   const localData = await loadAllData();
 
   try {
-    // 1. Push all local records (idempotent last-write-wins on server)
     const pushRes = await fetch(`${base}/api/sync/push`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -38,7 +37,6 @@ export async function syncWithPhoneServer(serverUrlOverride?: string): Promise<{
     if (!pushRes.ok) throw new Error(`Server push HTTP ${pushRes.status}`);
     const pushJson = await pushRes.json();
 
-    // 2. Upload any local media blobs that server might not have
     for (const item of localData.media_items) {
       if (item.deleted) continue;
       const blobUrl = await getMediaBlob(item.id);
@@ -56,7 +54,6 @@ export async function syncWithPhoneServer(serverUrlOverride?: string): Promise<{
       }
     }
 
-    // 3. Pull latest delta from server
     const lastSync = localStorage.getItem('gavran_last_sync_at') || '';
     const pullRes = await fetch(`${base}/api/sync/pull?since=${encodeURIComponent(lastSync)}`);
     if (!pullRes.ok) throw new Error(`Server pull HTTP ${pullRes.status}`);
@@ -64,7 +61,6 @@ export async function syncWithPhoneServer(serverUrlOverride?: string): Promise<{
 
     const pulled = await mergeRemoteData(pullJson.data || {});
 
-    // 4. Download missing media blobs from server so second phone works offline too!
     const remoteMedia = pullJson.data?.media_items || [];
     for (const m of remoteMedia) {
       if (m.deleted) continue;
@@ -82,7 +78,7 @@ export async function syncWithPhoneServer(serverUrlOverride?: string): Promise<{
             if (dataUrl) await saveMediaBlob(m.id, dataUrl);
           }
         } catch {
-          // ignore individual media fetch failure
+          // ignore media fetch failure
         }
       }
     }
@@ -111,9 +107,35 @@ export async function syncWithGoogleSheets(): Promise<{
   }
   try {
     const localData = await loadAllData();
+
+    // Upload photos without drive_url directly to Google Drive folder via Apps Script
+    for (const m of localData.media_items) {
+      if (m.deleted || m.drive_url) continue;
+      const blob = await getMediaBlob(m.id);
+      if (blob && m.media_type === 'image') {
+        const upRes = await fetch(googleSyncUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'upload_media',
+            id: m.id,
+            dataUrl: blob,
+            mimeType: m.mime_type,
+            filename: m.filename
+          })
+        }).catch(() => null);
+        if (upRes?.ok) {
+          const upJson = await upRes.json().catch(() => null);
+          if (upJson?.drive_url) {
+            m.drive_url = upJson.drive_url;
+          }
+        }
+      }
+    }
+
     const pushRes = await fetch(googleSyncUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids CORS preflight on Apps Script
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ data: localData })
     });
     const pushJson = await pushRes.json();
@@ -140,7 +162,7 @@ export async function exportFullBackupJson(): Promise<string> {
     const b = await getMediaBlob(m.id);
     if (b) mediaBlobs[m.id] = b;
   }
-  return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), data, mediaBlobs }, null, 2);
+  return JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), data, mediaBlobs }, null, 2);
 }
 
 export async function importFullBackupJson(jsonText: string): Promise<number> {
@@ -154,4 +176,17 @@ export async function importFullBackupJson(jsonText: string): Promise<number> {
     }
   }
   return applied;
+}
+
+export function exportRowsToCsv<T extends object>(rows: T[]): string {
+  if (rows.length === 0) return '';
+  const headers = Object.keys(rows[0]);
+  const escape = (v: unknown) => {
+    const s = String(v ?? '').replace(/"/g, '""');
+    return /[",\n]/.test(s) ? `"${s}"` : s;
+  };
+  return [
+    headers.join(','),
+    ...rows.map((r) => headers.map((h) => escape((r as Record<string, unknown>)[h])).join(','))
+  ].join('\n');
 }

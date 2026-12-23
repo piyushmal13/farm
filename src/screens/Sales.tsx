@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { MessageCircle, ShoppingBag, Users } from 'lucide-react';
-import type { Batch, Language, Party, PartyLedger, Transaction } from '../types';
+import { useEffect, useState } from 'react';
+import { CheckCircle, ClipboardCheck, MessageCircle, PhoneCall, ShoppingBag, Users } from 'lucide-react';
+import type { Batch, FarmOrder, Language, OrderStatus, Party, PartyLedger, PartyRole, Transaction } from '../types';
 import { t } from '../lib/i18n';
 import { buildSmsUrl, buildWhatsAppUrl, formatINR, todayISO } from '../lib/poultry';
 import { getDeviceId, putRecord } from '../lib/idb';
@@ -8,33 +8,209 @@ import { Badge, Card } from '../ui';
 
 export function Sales({
   lang,
+  initialSub,
   batches,
   parties,
+  orders,
   ledgers,
   onRefresh
 }: {
   lang: Language;
+  initialSub?: string;
   batches: Batch[];
   parties: Party[];
+  orders: FarmOrder[];
   ledgers: PartyLedger[];
   onRefresh: () => Promise<void>;
 }) {
+  const [sub, setSub] = useState<'orders' | 'dispatch' | 'crm'>(
+    initialSub === 'crm' ? 'crm' : initialSub === 'dispatch' ? 'dispatch' : 'orders'
+  );
+
+  useEffect(() => {
+    if (initialSub === 'crm' || initialSub === 'dispatch' || initialSub === 'orders') {
+      setSub(initialSub);
+    }
+  }, [initialSub]);
+
   const activeBatches = batches.filter((b) => !b.deleted);
+  const activeParties = parties.filter((p) => !p.deleted);
+
+  // Order Book state
+  const [orderPartyId, setOrderPartyId] = useState('');
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custType, setCustType] = useState<FarmOrder['customer_type']>('hotel');
+  const [orderItem, setOrderItem] = useState<FarmOrder['item_type']>('live_gavran');
+  const [orderQty, setOrderQty] = useState('15');
+  const [orderUnit, setOrderUnit] = useState('kg');
+  const [orderRate, setOrderRate] = useState('350');
+  const [deliveryDate, setDeliveryDate] = useState(todayISO());
+  const [deliverySlot, setDeliverySlot] = useState('Morning 7-10 AM');
+  const [advancePaid, setAdvancePaid] = useState('0');
+  const [orderNote, setOrderNote] = useState('');
+
+  // Quick Direct Sale state
   const [date, setDate] = useState(todayISO());
   const [batchId, setBatchId] = useState(activeBatches[0]?.id || '');
-  const [partyId, setPartyId] = useState(parties[0]?.id || '');
+  const [partyId, setPartyId] = useState(activeParties[0]?.id || '');
   const [category, setCategory] = useState('Bird Sale (Live)');
   const [qty, setQty] = useState('25');
   const [unit, setUnit] = useState('kg');
-  const [rate, setRate] = useState('320');
+  const [rate, setRate] = useState('340');
   const [paidAmount, setPaidAmount] = useState('');
   const [account, setAccount] = useState<Transaction['account']>('cash');
 
+  // CRM Party state
   const [showNewParty, setShowNewParty] = useState(false);
   const [pName, setPName] = useState('');
-  const [pRole, setPRole] = useState<Party['role']>('buyer');
+  const [pRole, setPRole] = useState<PartyRole>('buyer_hotel');
   const [pPhone, setPPhone] = useState('');
   const [pVillage, setPVillage] = useState('');
+  const [pAddress, setPAddress] = useState('');
+  const [pItems, setPItems] = useState('Desi Murgi + Eggs');
+  const [pRate, setPRate] = useState('350');
+
+  function handleSelectOrderParty(id: string) {
+    setOrderPartyId(id);
+    const p = activeParties.find((x) => x.id === id);
+    if (p) {
+      setCustName(p.name);
+      setCustPhone(p.phone);
+      setCustType(p.role === 'buyer_hotel' ? 'hotel' : p.role === 'buyer_mandi' ? 'mandi' : 'home');
+      if (p.regular_rate > 0) setOrderRate(String(p.regular_rate));
+    }
+  }
+
+  async function handleCreateOrder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!custName.trim()) return;
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    const total = (Number(orderQty) || 0) * (Number(orderRate) || 0);
+
+    // If new hotel/home buyer not in CRM yet, auto-save into CRM too!
+    let finalPartyId = orderPartyId;
+    if (!finalPartyId && custPhone.trim()) {
+      const existing = activeParties.find((p) => p.phone === custPhone.trim());
+      if (existing) {
+        finalPartyId = existing.id;
+      } else {
+        const newParty: Party = {
+          id: `party_${Date.now()}`,
+          name: custName.trim(),
+          role: custType === 'hotel' ? 'buyer_hotel' : custType === 'mandi' ? 'buyer_mandi' : 'buyer_retail',
+          phone: custPhone.trim(),
+          village: '',
+          address: '',
+          preferred_items: orderItem,
+          regular_rate: Number(orderRate) || 0,
+          credit_limit: 10000,
+          opening_balance: 0,
+          last_visit_date: todayISO(),
+          next_followup_date: '',
+          notes: 'Auto-added from Order Book',
+          updated_at: now,
+          device_id: deviceId,
+          deleted: 0
+        };
+        await putRecord('parties', newParty);
+        finalPartyId = newParty.id;
+      }
+    }
+
+    await putRecord('orders', {
+      id: `ord_${Date.now()}`,
+      order_date: todayISO(),
+      delivery_date: deliveryDate,
+      delivery_slot: deliverySlot,
+      party_id: finalPartyId,
+      customer_name: custName.trim(),
+      customer_phone: custPhone.trim(),
+      customer_type: custType,
+      item_type: orderItem,
+      qty: Number(orderQty) || 0,
+      unit: orderUnit,
+      rate: Number(orderRate) || 0,
+      total_amount: total,
+      advance_paid: Number(advancePaid) || 0,
+      status: 'pending',
+      converted_tx_id: '',
+      notes: orderNote.trim(),
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+
+    setCustName('');
+    setCustPhone('');
+    setOrderPartyId('');
+    setAdvancePaid('0');
+    setOrderNote('');
+    await onRefresh();
+  }
+
+  async function updateOrderStatus(ord: FarmOrder, nextStatus: OrderStatus) {
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    let txId = ord.converted_tx_id;
+
+    if (nextStatus === 'delivered' && !txId) {
+      const paidStr = window.prompt(
+        `Delivering ${ord.customer_name} (${formatINR(ord.total_amount)}). Total received now (₹)?`,
+        String(ord.total_amount)
+      );
+      if (paidStr === null) return;
+      const paid = Number(paidStr) || 0;
+      txId = `tx_ord_${Date.now()}`;
+      await putRecord('transactions', {
+        id: txId,
+        date: todayISO(),
+        type: 'income',
+        category: `Order: ${ord.item_type}`,
+        batch_id: activeBatches[0]?.id || '',
+        party_id: ord.party_id,
+        order_id: ord.id,
+        account: 'cash',
+        amount: ord.total_amount,
+        paid_amount: paid,
+        quantity: ord.qty,
+        unit: ord.unit,
+        rate: ord.rate,
+        description: `Order #${ord.id.slice(-4)} (${ord.customer_name})`,
+        updated_at: now,
+        device_id: deviceId,
+        deleted: 0
+      });
+
+      if (ord.item_type === 'desi_eggs') {
+        await putRecord('egg_logs', {
+          id: `egg_ord_${Date.now()}`,
+          date: todayISO(),
+          batch_id: activeBatches[0]?.id || '',
+          shed: 'Shed 1',
+          laid_count: 0,
+          cracked_count: 0,
+          sold_count: Math.round(ord.qty),
+          home_use_count: 0,
+          incubator_set_count: 0,
+          notes: `Sold via Order to ${ord.customer_name}`,
+          updated_at: now,
+          device_id: deviceId,
+          deleted: 0
+        });
+      }
+    }
+
+    await putRecord('orders', {
+      ...ord,
+      status: nextStatus,
+      converted_tx_id: txId,
+      updated_at: now,
+      device_id: deviceId
+    });
+    await onRefresh();
+  }
 
   const totalAmount = (Number(qty) || 0) * (Number(rate) || 0);
 
@@ -43,6 +219,7 @@ export function Sales({
     if (totalAmount <= 0) return;
     const deviceId = await getDeviceId();
     const paid = paidAmount === '' ? totalAmount : Number(paidAmount) || 0;
+    const now = new Date().toISOString();
     await putRecord('transactions', {
       id: `tx_${Date.now()}`,
       date,
@@ -50,6 +227,7 @@ export function Sales({
       category,
       batch_id: batchId,
       party_id: partyId,
+      order_id: '',
       account,
       amount: totalAmount,
       paid_amount: paid,
@@ -57,10 +235,27 @@ export function Sales({
       unit,
       rate: Number(rate) || 0,
       description: `${category}: ${qty} ${unit} @ ₹${rate}`,
-      updated_at: new Date().toISOString(),
+      updated_at: now,
       device_id: deviceId,
       deleted: 0
     });
+    if (category.includes('Egg')) {
+      await putRecord('egg_logs', {
+        id: `egg_sale_${Date.now()}`,
+        date,
+        batch_id: batchId,
+        shed: 'Shed 1',
+        laid_count: 0,
+        cracked_count: 0,
+        sold_count: Math.round(Number(qty) || 0),
+        home_use_count: 0,
+        incubator_set_count: 0,
+        notes: 'Direct egg sale',
+        updated_at: now,
+        device_id: deviceId,
+        deleted: 0
+      });
+    }
     setPaidAmount('');
     await onRefresh();
   }
@@ -69,14 +264,22 @@ export function Sales({
     e.preventDefault();
     if (!pName.trim()) return;
     const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
     const party: Party = {
       id: `party_${Date.now()}`,
       name: pName.trim(),
       role: pRole,
       phone: pPhone.trim(),
       village: pVillage.trim(),
+      address: pAddress.trim(),
+      preferred_items: pItems.trim(),
+      regular_rate: Number(pRate) || 0,
+      credit_limit: 15000,
       opening_balance: 0,
-      updated_at: new Date().toISOString(),
+      last_visit_date: todayISO(),
+      next_followup_date: '',
+      notes: '',
+      updated_at: now,
       device_id: deviceId,
       deleted: 0
     };
@@ -85,6 +288,7 @@ export function Sales({
     setPName('');
     setPPhone('');
     setPVillage('');
+    setPAddress('');
     setShowNewParty(false);
     await onRefresh();
   }
@@ -105,6 +309,7 @@ export function Sales({
       category: 'Khata Settlement',
       batch_id: '',
       party_id: ledger.party.id,
+      order_id: '',
       account: 'cash',
       amount: amt,
       paid_amount: amt,
@@ -119,169 +324,262 @@ export function Sales({
     await onRefresh();
   }
 
-  return (
-    <div className="list-stack" style={{ gap: 14 }}>
-      <Card
-        title={
-          <>
-            <ShoppingBag size={18} color="var(--primary)" />
-            {t('recordSale', lang)}
-          </>
-        }
-        right={<Badge tone="ok">{formatINR(totalAmount)}</Badge>}
-      >
-        <form onSubmit={handleRecordSale} className="form-grid">
-          <div className="field">
-            <label>Item / बिक्री</label>
-            <select value={category} onChange={(e) => setCategory(e.target.value)}>
-              <option value="Bird Sale (Live)">Desi Birds (Live kg)</option>
-              <option value="Bird Sale (Piece)">Desi Birds (Per Piece)</option>
-              <option value="Desi Egg Sale">Desi Eggs</option>
-              <option value="Manure (Khad) Sale">Manure / Khad</option>
-            </select>
-          </div>
-          <div className="field">
-            <label>Date / तारीख</label>
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Batch / बैच</label>
-            <select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
-              <option value="">General</option>
-              {activeBatches.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>Buyer / खरीदार</label>
-            <select value={partyId} onChange={(e) => setPartyId(e.target.value)}>
-              <option value="">Cash Walk-in</option>
-              {parties.filter((p) => !p.deleted).map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>Qty & Unit</label>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input type="number" step="0.1" value={qty} onChange={(e) => setQty(e.target.value)} />
-              <input value={unit} onChange={(e) => setUnit(e.target.value)} style={{ width: 68 }} />
-            </div>
-          </div>
-          <div className="field">
-            <label>Rate (₹)</label>
-            <input type="number" step="0.5" value={rate} onChange={(e) => setRate(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Received Now (₹) / प्राप्त नकद</label>
-            <input
-              type="number"
-              value={paidAmount}
-              onChange={(e) => setPaidAmount(e.target.value)}
-              placeholder={`Full: ${totalAmount}`}
-            />
-          </div>
-          <div className="field">
-            <label>Account</label>
-            <select value={account} onChange={(e) => setAccount(e.target.value as Transaction['account'])}>
-              <option value="cash">Cash / नकद</option>
-              <option value="upi">UPI / PhonePe / GPay</option>
-              <option value="bank">Bank</option>
-            </select>
-          </div>
-          <div className="form-full">
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-              Save Sale ({formatINR(totalAmount)})
-            </button>
-          </div>
-        </form>
-      </Card>
+  const orderTotal = (Number(orderQty) || 0) * (Number(orderRate) || 0);
+  const sortedOrders = orders
+    .filter((o) => !o.deleted)
+    .sort((a, b) => {
+      if (a.status === 'delivered' && b.status !== 'delivered') return 1;
+      if (a.status !== 'delivered' && b.status === 'delivered') return -1;
+      return a.delivery_date.localeCompare(b.delivery_date);
+    });
 
-      <Card
-        title={
-          <>
-            <Users size={18} color="var(--primary)" />
-            {t('partyKhata', lang)}
-          </>
-        }
-        right={
-          <button className="btn btn-secondary btn-sm" onClick={() => setShowNewParty(!showNewParty)}>
-            {t('addParty', lang)}
-          </button>
-        }
-      >
-        {showNewParty && (
-          <form onSubmit={handleAddParty} className="form-grid" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
-            <div className="field">
-              <label>Name / नाम</label>
-              <input value={pName} onChange={(e) => setPName(e.target.value)} required />
-            </div>
-            <div className="field">
-              <label>Role / प्रकार</label>
-              <select value={pRole} onChange={(e) => setPRole(e.target.value as Party['role'])}>
-                <option value="buyer">Buyer / खरीदार</option>
-                <option value="supplier">Feed/Med Supplier</option>
-                <option value="hatchery">Hatchery</option>
-                <option value="worker">Worker / स्टाफ</option>
+  return (
+    <div className="list-stack" style={{ gap: 13 }}>
+      <div className="subtabs">
+        <button className={`subtab-btn ${sub === 'orders' ? 'active' : ''}`} onClick={() => setSub('orders')}>
+          {lang === 'hi' ? `ऑर्डर (${sortedOrders.filter((o) => o.status !== 'delivered').length})` : `Orders (${sortedOrders.filter((o) => o.status !== 'delivered').length})`}
+        </button>
+        <button className={`subtab-btn ${sub === 'dispatch' ? 'active' : ''}`} onClick={() => setSub('dispatch')}>
+          {lang === 'hi' ? 'तुरंत बिक्री' : 'Direct Sale'}
+        </button>
+        <button className={`subtab-btn ${sub === 'crm' ? 'active' : ''}`} onClick={() => setSub('crm')}>
+          {lang === 'hi' ? 'होटल CRM / खाता' : 'CRM & Khata'}
+        </button>
+      </div>
+
+      {sub === 'orders' && (
+        <Card
+          title={
+            <>
+              <ClipboardCheck size={18} color="var(--primary)" />
+              {t('orderBookTitle', lang)}
+            </>
+          }
+          right={<Badge tone="ok">{formatINR(orderTotal)}</Badge>}
+        >
+          <form onSubmit={handleCreateOrder} className="form-grid" style={{ marginBottom: 14 }}>
+            <div className="field form-full">
+              <label>Saved Hotel / Buyer (or type new below)</label>
+              <select value={orderPartyId} onChange={(e) => handleSelectOrderParty(e.target.value)}>
+                <option value="">-- New Walk-in / Hotel / Home Order --</option>
+                {activeParties.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name} ({p.role})</option>
+                ))}
               </select>
             </div>
-            <div className="field">
-              <label>Phone / मोबाइल</label>
-              <input value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="10-digit number" />
+            <div className="field"><label>Hotel / Customer Name *</label><input value={custName} onChange={(e) => setCustName(e.target.value)} required placeholder="e.g. Sai Hotel / Sharma Ji" /></div>
+            <div className="field"><label>Mobile / WhatsApp (Auto-saves to CRM)</label><input value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="10-digit mobile" /></div>
+            <div className="field"><label>Customer Type</label>
+              <select value={custType} onChange={(e) => setCustType(e.target.value as FarmOrder['customer_type'])}>
+                <option value="hotel">Hotel / Restaurant / Dhaba</option>
+                <option value="home">Home / Retail Customer</option>
+                <option value="shop">Chicken Shop</option>
+                <option value="mandi">Mandi Trader</option>
+              </select>
             </div>
-            <div className="field">
-              <label>Village / Mandi</label>
-              <input value={pVillage} onChange={(e) => setPVillage(e.target.value)} />
+            <div className="field"><label>Product</label>
+              <select value={orderItem} onChange={(e) => setOrderItem(e.target.value as FarmOrder['item_type'])}>
+                <option value="live_gavran">Live Desi Gavran (kg)</option>
+                <option value="dressed_gavran">Cleaned / Dressed Gavran (kg)</option>
+                <option value="desi_eggs">Desi Eggs (pcs)</option>
+                <option value="kadaknath">Kadaknath (kg/pcs)</option>
+                <option value="hydroponic_fodder">Hydroponic Green Fodder (kg)</option>
+                <option value="manure">Organic Manure / Khad (bag)</option>
+              </select>
             </div>
+            <div className="field"><label>Qty &amp; Unit</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input type="number" step="0.5" value={orderQty} onChange={(e) => setOrderQty(e.target.value)} />
+                <input value={orderUnit} onChange={(e) => setOrderUnit(e.target.value)} style={{ width: 65 }} />
+              </div>
+            </div>
+            <div className="field"><label>Rate (₹) &amp; Advance (₹)</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input type="number" value={orderRate} onChange={(e) => setOrderRate(e.target.value)} placeholder="Rate" />
+                <input type="number" value={advancePaid} onChange={(e) => setAdvancePaid(e.target.value)} placeholder="Adv" />
+              </div>
+            </div>
+            <div className="field"><label>Delivery Date</label><input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></div>
+            <div className="field"><label>Slot / Notes</label><input value={deliverySlot} onChange={(e) => setDeliverySlot(e.target.value)} /></div>
             <div className="form-full">
-              <button type="submit" className="btn btn-primary">Save Party</button>
+              <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+                + Confirm Order ({formatINR(orderTotal)})
+              </button>
             </div>
           </form>
-        )}
 
-        <div className="list-stack">
-          {ledgers.map((l) => {
-            const reminder = `Namaste ${l.party.name} ji, Gavran Farm ka pending Udhar hisab: ${formatINR(l.balance)}. Kripya payment bhej dein. Dhanyawad!`;
-            return (
-              <div key={l.party.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <div style={{ fontWeight: 700 }}>{l.party.name}</div>
-                    <div style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
-                      {l.party.role} • {l.party.village || 'Local'} {l.party.phone ? `• ${l.party.phone}` : ''}
+          <div className="list-stack">
+            {sortedOrders.map((ord) => {
+              const waText = `Namaste ${ord.customer_name} ji! Your Gavran Farm order confirmed: ${ord.qty} ${ord.unit} ${ord.item_type} @ ₹${ord.rate} = ${formatINR(ord.total_amount)}. Delivery: ${ord.delivery_date} (${ord.delivery_slot}).`;
+              return (
+                <div key={ord.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontWeight: 800 }}>{ord.customer_name} ({ord.customer_type})</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                        {ord.qty} {ord.unit} {ord.item_type} • {formatINR(ord.total_amount)} • Due: {ord.delivery_date} ({ord.delivery_slot})
+                      </div>
                     </div>
+                    <Badge tone={ord.status === 'delivered' ? 'ok' : ord.status === 'out_for_delivery' ? 'info' : 'warn'}>
+                      {ord.status}
+                    </Badge>
                   </div>
-                  <Badge tone={l.balance > 0 ? 'warn' : l.balance < 0 ? 'danger' : 'ok'}>
-                    {l.balance > 0
-                      ? `Lena: ${formatINR(l.balance)}`
-                      : l.balance < 0
-                        ? `Dena: ${formatINR(Math.abs(l.balance))}`
-                        : 'Settled'}
-                  </Badge>
-                </div>
-                {l.balance !== 0 && (
-                  <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                    <button className="btn btn-primary btn-sm" onClick={() => settlePayment(l)}>
-                      Settle / Jama
-                    </button>
-                    {l.balance > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    {ord.status === 'pending' && (
+                      <button className="btn btn-secondary btn-sm" onClick={() => updateOrderStatus(ord, 'packed')}>Pack</button>
+                    )}
+                    {(ord.status === 'pending' || ord.status === 'packed') && (
+                      <button className="btn btn-secondary btn-sm" onClick={() => updateOrderStatus(ord, 'out_for_delivery')}>Dispatch</button>
+                    )}
+                    {ord.status !== 'delivered' && ord.status !== 'cancelled' && (
+                      <button className="btn btn-primary btn-sm" onClick={() => updateOrderStatus(ord, 'delivered')}>
+                        <CheckCircle size={13} /> Deliver &amp; Bill
+                      </button>
+                    )}
+                    {ord.customer_phone && (
                       <>
-                        <a href={buildWhatsAppUrl(l.party.phone, reminder)} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm">
-                          <MessageCircle size={14} /> WhatsApp
-                        </a>
-                        <a href={buildSmsUrl(l.party.phone, reminder)} className="btn btn-secondary btn-sm">
-                          SMS
+                        <a href={`tel:${ord.customer_phone}`} className="btn btn-secondary btn-sm"><PhoneCall size={13} /></a>
+                        <a href={buildWhatsAppUrl(ord.customer_phone, waText)} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm">
+                          <MessageCircle size={13} /> WhatsApp
                         </a>
                       </>
                     )}
                   </div>
-                )}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {sub === 'dispatch' && (
+        <Card
+          title={
+            <>
+              <ShoppingBag size={18} color="var(--primary)" />
+              {t('recordSale', lang)}
+            </>
+          }
+          right={<Badge tone="ok">{formatINR(totalAmount)}</Badge>}
+        >
+          <form onSubmit={handleRecordSale} className="form-grid">
+            <div className="field"><label>Item</label>
+              <select value={category} onChange={(e) => setCategory(e.target.value)}>
+                <option value="Bird Sale (Live)">Desi Birds (Live kg)</option>
+                <option value="Bird Sale (Piece)">Desi Birds (Per Piece)</option>
+                <option value="Desi Egg Sale">Desi Eggs (pcs)</option>
+                <option value="Manure (Khad) Sale">Manure / Khad</option>
+                <option value="Hydroponic Sale">Hydroponic Fodder</option>
+              </select>
+            </div>
+            <div className="field"><label>Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
+            <div className="field"><label>Batch</label>
+              <select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
+                <option value="">General</option>
+                {activeBatches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+            </div>
+            <div className="field"><label>Buyer</label>
+              <select value={partyId} onChange={(e) => setPartyId(e.target.value)}>
+                <option value="">Cash Walk-in</option>
+                {activeParties.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>
+            <div className="field"><label>Qty &amp; Unit</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input type="number" step="0.1" value={qty} onChange={(e) => setQty(e.target.value)} />
+                <input value={unit} onChange={(e) => setUnit(e.target.value)} style={{ width: 68 }} />
               </div>
-            );
-          })}
-        </div>
-      </Card>
+            </div>
+            <div className="field"><label>Rate (₹)</label><input type="number" step="0.5" value={rate} onChange={(e) => setRate(e.target.value)} /></div>
+            <div className="field"><label>Received Now (₹)</label><input type="number" value={paidAmount} onChange={(e) => setPaidAmount(e.target.value)} placeholder={`Full: ${totalAmount}`} /></div>
+            <div className="field"><label>Account</label>
+              <select value={account} onChange={(e) => setAccount(e.target.value as Transaction['account'])}>
+                <option value="cash">Cash</option>
+                <option value="upi">UPI</option>
+                <option value="bank">Bank</option>
+              </select>
+            </div>
+            <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save Direct Sale ({formatINR(totalAmount)})</button></div>
+          </form>
+        </Card>
+      )}
+
+      {sub === 'crm' && (
+        <Card
+          title={
+            <>
+              <Users size={18} color="var(--primary)" />
+              {t('partyKhata', lang)}
+            </>
+          }
+          right={
+            <button className="btn btn-primary btn-sm" onClick={() => setShowNewParty(!showNewParty)}>
+              {t('addParty', lang)}
+            </button>
+          }
+        >
+          {showNewParty && (
+            <form onSubmit={handleAddParty} className="form-grid" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
+              <div className="field"><label>Hotel / Buyer Name *</label><input value={pName} onChange={(e) => setPName(e.target.value)} required /></div>
+              <div className="field"><label>Role</label>
+                <select value={pRole} onChange={(e) => setPRole(e.target.value as PartyRole)}>
+                  <option value="buyer_hotel">Hotel / Restaurant / Dhaba</option>
+                  <option value="buyer_retail">Retail / Home Customer</option>
+                  <option value="buyer_mandi">Mandi / Wholesale Trader</option>
+                  <option value="supplier">Feed / Med Supplier</option>
+                  <option value="hatchery">Hatchery</option>
+                  <option value="worker">Worker / Staff</option>
+                </select>
+              </div>
+              <div className="field"><label>Phone / WhatsApp</label><input value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="10-digit" /></div>
+              <div className="field"><label>Regular Rate (₹/kg)</label><input type="number" value={pRate} onChange={(e) => setPRate(e.target.value)} /></div>
+              <div className="field"><label>Area / Village</label><input value={pVillage} onChange={(e) => setPVillage(e.target.value)} /></div>
+              <div className="field"><label>Preferred Items</label><input value={pItems} onChange={(e) => setPItems(e.target.value)} /></div>
+              <div className="field form-full"><label>Full Shop / Hotel Address</label><input value={pAddress} onChange={(e) => setPAddress(e.target.value)} /></div>
+              <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save to CRM</button></div>
+            </form>
+          )}
+
+          <div className="list-stack">
+            {ledgers.map((l) => {
+              const reminder = `Namaste ${l.party.name} ji, Gavran Farm ka pending Udhar hisab: ${formatINR(l.balance)}. Kripya payment bhej dein.`;
+              return (
+                <div key={l.party.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontWeight: 800 }}>{l.party.name}</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                        {l.party.role} • {l.party.village || 'Local'} {l.party.regular_rate > 0 ? `• Rate ₹${l.party.regular_rate}` : ''}
+                      </div>
+                      {l.party.preferred_items && (
+                        <div style={{ fontSize: '0.73rem', color: 'var(--muted)' }}>Prefers: {l.party.preferred_items}</div>
+                      )}
+                    </div>
+                    <Badge tone={l.balance > 0 ? 'warn' : l.balance < 0 ? 'danger' : 'ok'}>
+                      {l.balance > 0 ? `Lena: ${formatINR(l.balance)}` : l.balance < 0 ? `Dena: ${formatINR(Math.abs(l.balance))}` : 'Settled'}
+                    </Badge>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    {l.balance !== 0 && (
+                      <button className="btn btn-primary btn-sm" onClick={() => settlePayment(l)}>Settle / Jama</button>
+                    )}
+                    {l.party.phone && (
+                      <>
+                        <a href={`tel:${l.party.phone}`} className="btn btn-secondary btn-sm"><PhoneCall size={13} /> Call</a>
+                        <a href={buildWhatsAppUrl(l.party.phone, l.balance > 0 ? reminder : `Namaste ${l.party.name} ji, fresh Desi Gavran Murgi & Eggs available today!`)} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm">
+                          <MessageCircle size={13} /> WhatsApp
+                        </a>
+                        {l.balance > 0 && <a href={buildSmsUrl(l.party.phone, reminder)} className="btn btn-secondary btn-sm">SMS</a>}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

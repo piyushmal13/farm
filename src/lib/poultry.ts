@@ -3,10 +3,12 @@ import type {
   Batch,
   BatchMetrics,
   DailyLog,
+  EggSummary,
   FarmAlert,
   FarmData,
   HealthEvent,
   IotReading,
+  MortalityCause,
   Party,
   PartyLedger,
   Transaction
@@ -33,12 +35,111 @@ export function formatINR(amount: number): string {
   return `${sign}₹${Math.abs(Math.round(amount)).toLocaleString('en-IN')}`;
 }
 
-/**
- * Standard Gavran / Desi poultry benchmark curve:
- * - Target body weight (g)
- * - Expected daily feed (g/bird/day)
- * - Brooding target temperature (°C)
- */
+export const MORTALITY_CAUSES: { value: MortalityCause; en: string; hi: string }[] = [
+  { value: '', en: 'Not Specified', hi: 'अनिर्दिष्ट' },
+  { value: 'ranikhet', en: 'Ranikhet (ND)', hi: 'रानीखेत (RD)' },
+  { value: 'gumboro', en: 'Gumboro (IBD)', hi: 'गम्बोरो (IBD)' },
+  { value: 'coccidiosis', en: 'Coccidiosis (Bloody Droppings)', hi: 'खूनी दस्त (कॉक्सी)' },
+  { value: 'crd_respiratory', en: 'CRD / Respiratory', hi: 'सांस / घरघराहट (CRD)' },
+  { value: 'fowl_pox', en: 'Fowl Pox (Mata)', hi: 'चेचक / माता' },
+  { value: 'heat_stroke', en: 'Heat Stress / Stroke', hi: 'लू / गर्मी' },
+  { value: 'brooder_cold', en: 'Cold / Chilling / Huddling', hi: 'ठंड लगना' },
+  { value: 'predator', en: 'Predator / Accident', hi: 'शिकारी / दुर्घटना' },
+  { value: 'weak_chick', en: 'Weak Chick / Dehydration', hi: 'कमज़ोर चूज़ा' },
+  { value: 'unknown', en: 'Unknown Sudden Death', hi: 'अचानक मृत्यु (अज्ञात)' }
+];
+
+export const SYMPTOM_CATALOG = [
+  { id: 'green_diarrhea', en: 'Greenish-white watery diarrhea', hi: 'हरा-सफेद पतला दस्त' },
+  { id: 'twisted_neck', en: 'Twisted neck / Paralysis', hi: 'गर्दन मुड़ना / लकवा' },
+  { id: 'blood_stool', en: 'Bloody / reddish droppings', hi: 'खूनी दस्त' },
+  { id: 'gasping', en: 'Gasping, sneezing, nasal discharge', hi: 'सांस फूलना / छींक / नाक बहना' },
+  { id: 'swollen_eye', en: 'Swollen eyes / facial puffiness', hi: 'आंख-चेहरा सूजन' },
+  { id: 'pox_scabs', en: 'Warts / scabs on comb & eyes', hi: 'कलगी-आंख पर दाने / फफोले' },
+  { id: 'huddling', en: 'Chicks huddling near brooder', hi: 'चूज़े एक जगह चिपकना' },
+  { id: 'panting', en: 'Open-mouth panting / wings spread', hi: 'मुंह खोलकर हांफना' },
+  { id: 'ruffled_vent', en: 'Ruffled feathers / soiled white vent', hi: 'पंख फूले / पीछे सफेदी चिपकना' }
+] as const;
+
+export interface DiseaseDiagnosis {
+  diseaseEn: string;
+  diseaseHi: string;
+  urgency: 'critical' | 'warning';
+  actionEn: string;
+  actionHi: string;
+}
+
+export function diagnoseSymptoms(selected: string[]): DiseaseDiagnosis[] {
+  const s = new Set(selected);
+  const out: DiseaseDiagnosis[] = [];
+
+  if (s.has('green_diarrhea') || s.has('twisted_neck')) {
+    out.push({
+      diseaseEn: 'Ranikhet / Newcastle Disease (High Risk)',
+      diseaseHi: 'रानीखेत बीमारी (गंभीर खतरा)',
+      urgency: 'critical',
+      actionEn: 'Isolate sick birds immediately, sanitize drinkers with Virkon/bleach, give Vitamin E+Se & electrolytes, check Lasota/R2B vaccine status & call Vet.',
+      actionHi: 'बीमार पक्षी तुरंत अलग करें, बर्तन सैनिटाइज करें, विटामिन E+Se व इलेक्ट्रोलाइट दें, Lasota/R2B टीका जांचें और डॉक्टर को दिखाएं।'
+    });
+  }
+  if (s.has('blood_stool')) {
+    out.push({
+      diseaseEn: 'Coccidiosis (Wet Litter Parasite)',
+      diseaseHi: 'खूनी दस्त / कॉक्सीडियोसिस',
+      urgency: 'critical',
+      actionEn: 'Add Amprolium / Toltrazuril in water for 3–5 days, remove wet litter immediately & sprinkle dry lime (chuna).',
+      actionHi: 'पानी में Amprolium/Toltrazuril 3-5 दिन दें, गीली भूसी तुरंत बदलें और सूखा चूना डालें।'
+    });
+  }
+  if (s.has('gasping') || s.has('swollen_eye')) {
+    out.push({
+      diseaseEn: 'CRD / Coryza (Respiratory Infection)',
+      diseaseHi: 'सांस की बीमारी / कोराइजा (CRD)',
+      urgency: 'warning',
+      actionEn: 'Improve shed ventilation (reduce ammonia), check dust, administer Tylosin/Enrofloxacin as advised by vet + Vitamin A/C.',
+      actionHi: 'शेड में हवा/वेंटिलेशन बढ़ाएं, अमोनिया कम करें, डॉक्टर की सलाह से Tylosin व विटामिन A/C दें।'
+    });
+  }
+  if (s.has('ruffled_vent')) {
+    out.push({
+      diseaseEn: 'IBD (Gumboro) or Salmonellosis',
+      diseaseHi: 'गम्बोरो (IBD) या सफ़ेद दस्त',
+      urgency: 'critical',
+      actionEn: 'Give kidney flush + electrolytes + jaggery water, avoid heavy antibiotics if IBD suspected, check Day 13/28 IBD vaccine.',
+      actionHi: 'किडनी फ्लश व गुड़-इलेक्ट्रोलाइट पानी दें, IBD की जांच करें और Day 13/28 टीका देखें।'
+    });
+  }
+  if (s.has('pox_scabs')) {
+    out.push({
+      diseaseEn: 'Fowl Pox (Mosquito-borne Virus)',
+      diseaseHi: 'माता / फाउल पॉक्स',
+      urgency: 'warning',
+      actionEn: 'Apply iodine/turmeric-glycerine on scabs, control mosquitoes (neem smoke/nets), give B-complex in water.',
+      actionHi: 'दानों पर आयोडीन/हल्दी-ग्लिसरीन लगाएं, मच्छर रोकें और पानी में B-complex दें।'
+    });
+  }
+  if (s.has('huddling')) {
+    out.push({
+      diseaseEn: 'Brooder Hypothermia (Too Cold)',
+      diseaseHi: 'ब्रूडर में ठंड लगना',
+      urgency: 'critical',
+      actionEn: 'Turn ON brooder heater/bulbs immediately, close side curtains, target 32–34°C for Week 1 chicks.',
+      actionHi: 'तुरंत ब्रूडर हीटर/बल्ब चालू करें, पर्दे बंद करें (पहले हफ्ते 32-34°C रखें)।'
+    });
+  }
+  if (s.has('panting')) {
+    out.push({
+      diseaseEn: 'Heat Stroke / High Shed Temperature',
+      diseaseHi: 'लू / अत्यधिक गर्मी',
+      urgency: 'critical',
+      actionEn: 'Turn ON shed foggers (फवारा), provide cool water with Vitamin C + Electrolytes, reduce daytime feed.',
+      actionHi: 'शेड का फवारा (Fogger) चालू करें, ठंडे पानी में विटामिन C व इलेक्ट्रोलाइट दें।'
+    });
+  }
+
+  return out;
+}
+
 export function getGavranBenchmarks(ageDays: number): {
   targetWeightG: number;
   dailyFeedGPerBird: number;
@@ -55,17 +156,11 @@ export function getGavranBenchmarks(ageDays: number): {
   else if (ageDays <= 21) targetTempC = 28;
   else if (ageDays <= 28) targetTempC = 26;
 
-  // Realistic Gavran / Desi growth: ~35g at hatch -> ~220g (D21) -> ~780g (D56) -> ~1350g (D84)
   let targetWeightG = 35;
-  if (ageDays <= 21) {
-    targetWeightG = Math.round(35 + ageDays * 8.8);
-  } else if (ageDays <= 56) {
-    targetWeightG = Math.round(220 + (ageDays - 21) * 16);
-  } else {
-    targetWeightG = Math.round(780 + (ageDays - 56) * 20);
-  }
+  if (ageDays <= 21) targetWeightG = Math.round(35 + ageDays * 8.8);
+  else if (ageDays <= 56) targetWeightG = Math.round(220 + (ageDays - 21) * 16);
+  else targetWeightG = Math.round(780 + (ageDays - 56) * 20);
 
-  // Daily feed intake (g/bird/day): ~12g (wk1) -> ~30g (wk3) -> ~55g (wk8) -> ~75g (wk12)
   let dailyFeedGPerBird = 12;
   if (ageDays <= 7) dailyFeedGPerBird = 12;
   else if (ageDays <= 14) dailyFeedGPerBird = 20;
@@ -78,15 +173,15 @@ export function getGavranBenchmarks(ageDays: number): {
 }
 
 export const GAVRAN_VACCINE_PROTOCOL = [
-  { day: 1, type: 'vaccine' as const, name: "Marek's Disease (Hatchery)", dose: '0.2 ml SC' },
-  { day: 6, type: 'vaccine' as const, name: 'Ranikhet F1 / Lasota', dose: '1 drop Eye/Nostril' },
-  { day: 13, type: 'vaccine' as const, name: 'IBD (Gumboro) Live', dose: '1 drop Eye / Drinking Water' },
-  { day: 21, type: 'vaccine' as const, name: 'Lasota Booster (RD)', dose: 'Drinking Water' },
-  { day: 28, type: 'vaccine' as const, name: 'IBD Booster (Gumboro)', dose: 'Drinking Water' },
-  { day: 42, type: 'vaccine' as const, name: 'Fowl Pox (Mata)', dose: 'Wing Web Prick' },
-  { day: 45, type: 'deworm' as const, name: 'Albendazole / Piperazine Deworming', dose: 'As per weight in water' },
-  { day: 56, type: 'vaccine' as const, name: 'R2B (Mukteswar / Ranikhet)', dose: '0.5 ml SC (Critical for Gavran)' },
-  { day: 90, type: 'deworm' as const, name: '2nd Deworming + Liver Tonic', dose: 'Water mix 3 days' }
+  { day: 1, type: 'vaccine' as const, name: "Marek's Disease (Hatchery)", dose: '0.2 ml', route: 'SC Neck' },
+  { day: 6, type: 'vaccine' as const, name: 'Ranikhet F1 / Lasota', dose: '1 drop', route: 'Eye/Nostril' },
+  { day: 13, type: 'vaccine' as const, name: 'IBD (Gumboro) Live', dose: '1 drop', route: 'Eye / Water' },
+  { day: 21, type: 'vaccine' as const, name: 'Lasota Booster (RD)', dose: '1 dose/bird', route: 'Drinking Water' },
+  { day: 28, type: 'vaccine' as const, name: 'IBD Booster (Gumboro)', dose: '1 dose/bird', route: 'Drinking Water' },
+  { day: 42, type: 'vaccine' as const, name: 'Fowl Pox (Mata)', dose: '1 prick', route: 'Wing Web' },
+  { day: 45, type: 'deworm' as const, name: 'Albendazole Deworming', dose: 'As per wt', route: 'Drinking Water' },
+  { day: 56, type: 'vaccine' as const, name: 'R2B (Mukteswar / Ranikhet)', dose: '0.5 ml', route: 'SC Injection' },
+  { day: 90, type: 'deworm' as const, name: '2nd Deworming + Liver Tonic', dose: '3 days', route: 'Drinking Water' }
 ];
 
 export function generateVaccineSchedule(batch: Batch, deviceId: string): HealthEvent[] {
@@ -100,6 +195,9 @@ export function generateVaccineSchedule(batch: Batch, deviceId: string): HealthE
     done_date: v.day === 1 ? batch.hatch_date : '',
     status: v.day === 1 ? 'done' : 'pending',
     dose: v.dose,
+    route: v.route,
+    lot_number: '',
+    birds_treated: v.day === 1 ? batch.initial_chicks : 0,
     cost: 0,
     notes: `Day ${v.day} standard Gavran protocol`,
     updated_at: now,
@@ -133,7 +231,6 @@ export function computeBatchMetrics(
   const latestWeightG =
     weightedLogs.length > 0 ? Number(weightedLogs[weightedLogs.length - 1].avg_weight_g) : bench.targetWeightG;
 
-  // Approximate cumulative expected feed (kg)
   let expectedFeedKgToDate = 0;
   for (let d = 0; d <= ageDays; d++) {
     const b = getGavranBenchmarks(d);
@@ -184,6 +281,67 @@ export function computeBatchMetrics(
   };
 }
 
+export function computeEggSummary(data: FarmData): EggSummary {
+  const today = todayISO();
+  const eggLogs = data.egg_logs.filter((e) => !e.deleted);
+  const dailyEggsFromLogs = data.daily_logs
+    .filter((d) => !d.deleted)
+    .reduce((s, d) => s + (Number(d.eggs_collected) || 0), 0);
+  const dailyCrackedFromLogs = data.daily_logs
+    .filter((d) => !d.deleted)
+    .reduce((s, d) => s + (Number(d.eggs_cracked) || 0), 0);
+
+  const ledgerLaid = eggLogs.reduce((s, e) => s + (Number(e.laid_count) || 0), 0);
+  const totalLaid = ledgerLaid + dailyEggsFromLogs;
+  const totalCracked = eggLogs.reduce((s, e) => s + (Number(e.cracked_count) || 0), 0) + dailyCrackedFromLogs;
+  const totalSold = eggLogs.reduce((s, e) => s + (Number(e.sold_count) || 0), 0);
+  const totalHomeUse = eggLogs.reduce((s, e) => s + (Number(e.home_use_count) || 0), 0);
+  const totalIncubatorSet = eggLogs.reduce((s, e) => s + (Number(e.incubator_set_count) || 0), 0);
+
+  const eggStock = Math.max(0, totalLaid - totalCracked - totalSold - totalHomeUse - totalIncubatorSet);
+  const todayLaid =
+    eggLogs.filter((e) => e.date === today).reduce((s, e) => s + (Number(e.laid_count) || 0), 0) +
+    data.daily_logs.filter((d) => !d.deleted && d.date === today).reduce((s, d) => s + (Number(d.eggs_collected) || 0), 0);
+
+  return { totalLaid, totalCracked, totalSold, totalHomeUse, totalIncubatorSet, eggStock, todayLaid };
+}
+
+export function computeMortalityByCause(logs: DailyLog[]): { cause: MortalityCause; labelEn: string; labelHi: string; count: number }[] {
+  const map = new Map<MortalityCause, number>();
+  for (const l of logs) {
+    if (l.deleted || !l.mortality) continue;
+    const cause = l.mortality_cause || '';
+    map.set(cause, (map.get(cause) || 0) + Number(l.mortality));
+  }
+  return Array.from(map.entries())
+    .map(([cause, count]) => {
+      const meta = MORTALITY_CAUSES.find((m) => m.value === cause) || MORTALITY_CAUSES[0];
+      return { cause, labelEn: meta.en, labelHi: meta.hi, count };
+    })
+    .sort((a, b) => b.count - a.count);
+}
+
+export function computeHydroponicStats(data: FarmData) {
+  const trays = data.hydroponic_trays.filter((t) => !t.deleted);
+  const activeTrays = trays.filter((t) => t.status !== 'harvested');
+  const readyTrays = trays.filter((t) => t.status === 'ready' || (t.status !== 'harvested' && t.expected_harvest_date <= todayISO()));
+  const totalHarvestKg = trays.reduce((s, t) => s + (Number(t.actual_harvest_kg) || 0), 0);
+  // Rough economics: ~4kg fresh hydroponic fodder replaces ~1kg commercial feed (~₹40)
+  const estimatedFeedSavedKg = totalHarvestKg * 0.25;
+  const estimatedSavingsInr = estimatedFeedSavedKg * 40;
+  const openCalls = data.hydroponic_calls.filter((c) => !c.deleted && (c.status === 'open' || c.status === 'scheduled')).length;
+
+  return {
+    totalTrays: trays.length,
+    activeCount: activeTrays.length,
+    readyCount: readyTrays.length,
+    totalHarvestKg,
+    estimatedFeedSavedKg,
+    estimatedSavingsInr,
+    openCalls
+  };
+}
+
 export function computePartyLedgers(parties: Party[], transactions: Transaction[]): PartyLedger[] {
   return parties
     .filter((p) => !p.deleted)
@@ -199,14 +357,14 @@ export function computePartyLedgers(parties: Party[], transactions: Transaction[
         if (tx.type === 'income') {
           totalBilled += amt;
           totalPaid += paid;
-          balance += amt - paid; // buyer owes us remaining
+          balance += amt - paid;
         } else if (tx.type === 'payment_in') {
           totalPaid += amt;
           balance -= amt;
         } else if (tx.type === 'expense') {
           totalBilled += amt;
           totalPaid += paid;
-          balance -= amt - paid; // we owe supplier remaining
+          balance -= amt - paid;
         } else if (tx.type === 'payment_out') {
           totalPaid += amt;
           balance += amt;
@@ -238,14 +396,29 @@ export function computeAccountBalances(transactions: Transaction[], ledgers: Par
   const totalReceivable = ledgers.filter((l) => l.balance > 0).reduce((s, l) => s + l.balance, 0);
   const totalPayable = ledgers.filter((l) => l.balance < 0).reduce((s, l) => s + Math.abs(l.balance), 0);
 
-  return {
-    cash,
-    upi,
-    bank,
-    total: cash + upi + bank,
-    totalReceivable,
-    totalPayable
-  };
+  return { cash, upi, bank, total: cash + upi + bank, totalReceivable, totalPayable };
+}
+
+export function computeDailySeries(data: FarmData, days = 10): { date: string; income: number; expense: number; eggs: number; mortality: number }[] {
+  const today = todayISO();
+  const series = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = addDaysISO(today, -i);
+    const income = data.transactions
+      .filter((t) => !t.deleted && t.date === d && t.type === 'income')
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const expense = data.transactions
+      .filter((t) => !t.deleted && t.date === d && t.type === 'expense')
+      .reduce((s, t) => s + (Number(t.amount) || 0), 0);
+    const eggs =
+      data.egg_logs.filter((e) => !e.deleted && e.date === d).reduce((s, e) => s + (Number(e.laid_count) || 0), 0) +
+      data.daily_logs.filter((l) => !l.deleted && l.date === d).reduce((s, l) => s + (Number(l.eggs_collected) || 0), 0);
+    const mortality = data.daily_logs
+      .filter((l) => !l.deleted && l.date === d)
+      .reduce((s, l) => s + (Number(l.mortality) || 0), 0);
+    series.push({ date: d, income, expense, eggs, mortality });
+  }
+  return series;
 }
 
 export function auditFarmMistakes(
@@ -267,14 +440,93 @@ export function auditFarmMistakes(
         severity: overdueDays > 1 ? 'critical' : 'warning',
         titleEn: overdueDays > 0 ? `Overdue: ${h.name}` : `Due Today: ${h.name}`,
         titleHi: overdueDays > 0 ? `टीका बाकी (${overdueDays} दिन लेट): ${h.name}` : `आज का टीका: ${h.name}`,
-        detailEn: `${batch?.name || 'Batch'} • Dose: ${h.dose}`,
-        detailHi: `${batch?.name || 'बैच'} • खुराक: ${h.dose}`,
+        detailEn: `${batch?.name || 'Batch'} • Dose: ${h.dose} (${h.route || 'Water'})`,
+        detailHi: `${batch?.name || 'बैच'} • खुराक: ${h.dose} (${h.route || 'पानी'})`,
         actionTab: 'health'
       });
     }
   }
 
-  // 2. Mortality Spike & Brooding Temperature Check
+  // 2. Pending Hotel/Home Orders Due Today or Overdue
+  const dueOrders = data.orders.filter(
+    (o) => !o.deleted && (o.status === 'pending' || o.status === 'packed' || o.status === 'out_for_delivery') && o.delivery_date <= today
+  );
+  if (dueOrders.length > 0) {
+    alerts.push({
+      id: 'alert_orders_due',
+      severity: 'warning',
+      titleEn: `${dueOrders.length} Delivery Order(s) Due Today`,
+      titleHi: `${dueOrders.length} होटल/घरेलू ऑर्डर आज डिलीवर करने हैं`,
+      detailEn: dueOrders.map((o) => `${o.customer_name} (${o.qty} ${o.unit})`).slice(0, 3).join(', '),
+      detailHi: dueOrders.map((o) => `${o.customer_name} (${o.qty} ${o.unit})`).slice(0, 3).join(', '),
+      actionTab: 'sales'
+    });
+  }
+
+  // 3. Hydroponic Trays Ready to Harvest or Mold Alert
+  for (const t of data.hydroponic_trays) {
+    if (t.deleted || t.status === 'harvested') continue;
+    if (t.mold_alert) {
+      alerts.push({
+        id: `alert_hydro_mold_${t.id}`,
+        severity: 'critical',
+        titleEn: `Hydroponic Mold Alert: ${t.rack_tray}`,
+        titleHi: `हाइड्रोपोनिक फफूंदी अलर्ट: ${t.rack_tray}`,
+        detailEn: 'Do not feed moldy mat! Improve airflow & rinse with mild baking soda.',
+        detailHi: 'फफूंदी वाला चारा न खिलाएं! हवा बढ़ाएं और ट्रे साफ करें।',
+        actionTab: 'entry'
+      });
+    } else if (t.expected_harvest_date <= today || t.status === 'ready') {
+      alerts.push({
+        id: `alert_hydro_ready_${t.id}`,
+        severity: 'info',
+        titleEn: `Hydroponic Ready: ${t.rack_tray} (${t.crop})`,
+        titleHi: `हाइड्रोपोनिक तैयार: ${t.rack_tray} (${t.crop})`,
+        detailEn: `Harvest & feed (~${t.seed_kg * 7} kg green fodder ready)`,
+        detailHi: `काटकर खिलाने के लिए तैयार (~${t.seed_kg * 7} kg हरा चारा)`,
+        actionTab: 'entry'
+      });
+    }
+  }
+
+  // 4. Incubator Day 7 / 18 / 21 Milestones
+  for (const inc of data.incubator_batches) {
+    if (inc.deleted || inc.status !== 'incubating') continue;
+    const d = daysBetween(inc.set_date, today);
+    if (d === 7 || d === 18 || d >= 20) {
+      alerts.push({
+        id: `alert_inc_${inc.id}`,
+        severity: d >= 20 ? 'warning' : 'info',
+        titleEn: `Incubator "${inc.name}" Day ${d}: ${d >= 20 ? 'Hatch Window!' : d === 18 ? 'Lockdown & Stop Turning' : 'Day 7 Candling'}`,
+        titleHi: `इनक्यूबेटर "${inc.name}" दिन ${d}: ${d >= 20 ? 'चूज़े निकलने का समय!' : d === 18 ? 'लॉकडाउन (रोलिंग बंद)' : 'कैंडलिंग जांच'}`,
+        detailEn: `${inc.eggs_set} eggs set • Keep temp 37.5°C`,
+        detailHi: `${inc.eggs_set} अंडे सेट • तापमान 37.5°C रखें`,
+        actionTab: 'entry'
+      });
+    }
+  }
+
+  // 5. Biosecurity Visitor Risk
+  for (const v of data.visitor_logs) {
+    if (v.deleted) continue;
+    if (v.entry_time.startsWith(today) && (v.visited_other_farm_48h || !v.footbath_done)) {
+      alerts.push({
+        id: `alert_vis_${v.id}`,
+        severity: 'critical',
+        titleEn: `Biosecurity Alert: Visitor ${v.person_name}`,
+        titleHi: `बायोसिक्योरिटी अलर्ट: ${v.person_name}`,
+        detailEn: v.visited_other_farm_48h
+          ? 'Visited another poultry farm in last 48h! Sanitize shed gate immediately.'
+          : 'Entered without footbath disinfection!',
+        detailHi: v.visited_other_farm_48h
+          ? '48 घंटे में दूसरे फार्म से आए हैं! गेट पर तुरंत दवा छिड़काव करें।'
+          : 'बिना फुटबाथ/सैनिटाइज़र के प्रवेश!',
+        actionTab: 'health'
+      });
+    }
+  }
+
+  // 6. Mortality Spike, Brooding Temp & FCR
   for (const m of metricsList) {
     if (m.batch.status !== 'active') continue;
     const recentLogs = data.daily_logs
@@ -290,14 +542,13 @@ export function auditFarmMistakes(
           severity: 'critical',
           titleEn: `Mortality Spike in ${m.batch.name} (${latest.mortality} birds)`,
           titleHi: `${m.batch.name} में मृत्यु दर अधिक (${latest.mortality} मुर्गियाँ)`,
-          detailEn: `Daily loss ${dailyPct.toFixed(1)}%. Isolate sick birds, check water sanitizer & symptoms.`,
-          detailHi: `दैनिक मृत्यु ${dailyPct.toFixed(1)}%। बीमार पक्षी अलग करें और पानी/लक्षण जांचें।`,
+          detailEn: `Daily loss ${dailyPct.toFixed(1)}%. Check disease identifier & isolate sick birds.`,
+          detailHi: `दैनिक मृत्यु ${dailyPct.toFixed(1)}%। बीमारी पहचान टूल देखें और बीमार पक्षी अलग करें।`,
           actionTab: 'health'
         });
       }
     }
 
-    // Brooding temperature guardrail (Day 0–21)
     if (m.ageDays <= 21) {
       const latestIot: IotReading | undefined = data.iot_readings
         .filter((r) => !r.deleted && r.shed === m.batch.shed)
@@ -309,28 +560,27 @@ export function auditFarmMistakes(
           severity: 'critical',
           titleEn: `Brooder Temp Alert (${m.batch.shed}): ${latestIot.temp_c}°C`,
           titleHi: `ब्रूडर तापमान अलर्ट (${m.batch.shed}): ${latestIot.temp_c}°C`,
-          detailEn: `Target for Day ${m.ageDays} is ${m.targetTempC}°C. Adjust heat lamp / curtains immediately!`,
-          detailHi: `दिन ${m.ageDays} के लिए सही तापमान ${m.targetTempC}°C है। तुरंत हीटर/पर्दा सेट करें!`,
+          detailEn: `Target for Day ${m.ageDays} is ${m.targetTempC}°C. Check heater/fogger.`,
+          detailHi: `दिन ${m.ageDays} के लिए सही तापमान ${m.targetTempC}°C है। हीटर/फवारा जांचें।`,
           actionTab: 'iot'
         });
       }
     }
 
-    // FCR Warning (> 3.2 for older Gavran birds means feed wastage or worms)
     if (m.ageDays >= 35 && m.fcr > 3.2) {
       alerts.push({
         id: `alert_fcr_${m.batch.id}`,
         severity: 'warning',
         titleEn: `High FCR (${m.fcr.toFixed(2)}) in ${m.batch.name}`,
         titleHi: `${m.batch.name} में FCR ज़्यादा (${m.fcr.toFixed(2)})`,
-        detailEn: 'Feed wastage or worms suspected. Check feeders & consider deworming + green fodder.',
-        detailHi: 'दाना बर्बाद हो रहा है या पेट में कीड़े हो सकते हैं। फीडर व डिवॉर्मिंग जांचें।',
+        detailEn: 'Check feed wastage, deworming, and add hydroponic green fodder.',
+        detailHi: 'दाने की बर्बादी व डिवॉर्मिंग जांचें, हाइड्रोपोनिक चारा बढ़ाएं।',
         actionTab: 'entry'
       });
     }
   }
 
-  // 3. Low Inventory Alert
+  // 7. Low Inventory
   for (const item of data.inventory) {
     if (!item.deleted && item.quantity <= item.min_threshold) {
       alerts.push({
@@ -345,7 +595,7 @@ export function auditFarmMistakes(
     }
   }
 
-  // 4. High Udhar Alert
+  // 8. High Udhar
   for (const l of ledgers) {
     if (l.balance >= 5000) {
       alerts.push({

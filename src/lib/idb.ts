@@ -2,17 +2,24 @@ import type { FarmData, SyncMeta } from '../types';
 import { addDaysISO, generateVaccineSchedule, todayISO } from './poultry';
 
 const DB_NAME = 'gavran_farm_os_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export type TableName = keyof FarmData;
 
-const TABLES: TableName[] = [
+export const TABLES: TableName[] = [
   'batches',
   'daily_logs',
+  'egg_logs',
+  'incubator_batches',
   'health_events',
   'inventory',
   'parties',
+  'orders',
   'transactions',
+  'hydroponic_trays',
+  'hydroponic_calls',
+  'visitor_logs',
+  'iot_devices',
   'iot_readings',
   'media_items'
 ];
@@ -140,100 +147,150 @@ export async function clearAllLocalData(): Promise<void> {
 }
 
 export async function seedStarterDataIfEmpty(): Promise<void> {
-  const seeded = localStorage.getItem('gavran_seeded_v1');
+  const seeded = localStorage.getItem('gavran_seeded_v2');
   if (seeded) return;
 
   const data = await loadAllData();
-  if (data.batches.length > 0) {
-    localStorage.setItem('gavran_seeded_v1', '1');
-    return;
-  }
-
   const deviceId = await getDeviceId();
   const now = new Date().toISOString();
-  const hatchDate = addDaysISO(todayISO(), -14); // 14-day-old sample batch
+  const today = todayISO();
 
-  const sampleBatch = {
-    id: 'batch_gavran_1',
-    name: 'Batch #1 (Desi Gavran)',
-    breed: 'Pure Gavran / Kadaknath Mix',
-    hatch_date: hatchDate,
-    initial_chicks: 300,
-    shed: 'Shed 1',
-    chick_cost: 10500,
-    status: 'active' as const,
-    notes: 'Sample starter flock — edit or delete anytime',
-    updated_at: now,
-    device_id: deviceId,
-    deleted: 0
-  };
+  if (data.batches.length === 0) {
+    const hatchDate = addDaysISO(today, -14);
+    const sampleBatch = {
+      id: 'batch_gavran_1',
+      name: 'Batch #1 (Desi Gavran)',
+      breed: 'Pure Gavran / Kadaknath Mix',
+      hatch_date: hatchDate,
+      initial_chicks: 300,
+      shed: 'Shed 1',
+      chick_cost: 10500,
+      target_sale_days: 85,
+      status: 'active' as const,
+      notes: 'Sample starter flock — edit or reset anytime',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    };
+    await putRecord('batches', sampleBatch);
 
-  await putRecord('batches', sampleBatch);
+    for (const v of generateVaccineSchedule(sampleBatch, deviceId)) {
+      await putRecord('health_events', v);
+    }
 
-  const vaccines = generateVaccineSchedule(sampleBatch, deviceId);
-  for (const v of vaccines) {
-    await putRecord('health_events', v);
+    await putRecord('daily_logs', {
+      id: 'log_seed_1',
+      batch_id: sampleBatch.id,
+      date: today,
+      mortality: 1,
+      mortality_cause: 'weak_chick',
+      suspected_disease: '',
+      feed_kg: 6.5,
+      feed_type: 'starter',
+      green_fodder_kg: 2.0,
+      water_liters: 14,
+      avg_weight_g: 155,
+      eggs_collected: 0,
+      eggs_cracked: 0,
+      temp_c: 30.5,
+      humidity: 62,
+      symptoms: '',
+      notes: 'Active chicks, drinking well',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+
+    await putRecord('inventory', {
+      id: 'inv_starter_feed',
+      item_name: 'Pre-Starter / Starter Crumble',
+      category: 'feed',
+      unit: 'kg',
+      quantity: 150,
+      min_threshold: 50,
+      unit_cost: 42,
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+
+    await putRecord('parties', {
+      id: 'party_hotel_1',
+      name: 'Hotel Annapurna Dhaba',
+      role: 'buyer_hotel',
+      phone: '9876543210',
+      village: 'Highway Chowk',
+      address: 'Near Bus Stand, Main Road',
+      preferred_items: 'Desi Murgi 1.4kg + Desi Eggs',
+      regular_rate: 360,
+      credit_limit: 15000,
+      opening_balance: 0,
+      last_visit_date: today,
+      next_followup_date: addDaysISO(today, 3),
+      notes: 'Prefers Friday & Sunday morning delivery',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+
+    await putRecord('iot_readings', {
+      id: 'iot_seed_1',
+      shed: 'Shed 1',
+      temp_c: 30.5,
+      humidity: 62,
+      ammonia_ppm: 4,
+      water_level_pct: 85,
+      hopper_feed_pct: 78,
+      brooder_on: 1,
+      water_ok: 1,
+      source: 'manual',
+      recorded_at: now,
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
   }
 
-  await putRecord('daily_logs', {
-    id: 'log_seed_1',
-    batch_id: sampleBatch.id,
-    date: todayISO(),
-    mortality: 1,
-    feed_kg: 6.5,
-    feed_type: 'starter',
-    green_fodder_kg: 1.5,
-    water_liters: 14,
-    avg_weight_g: 155,
-    eggs_collected: 0,
-    temp_c: 30.5,
-    humidity: 62,
-    symptoms: '',
-    notes: 'Active chicks, drinking well',
-    updated_at: now,
-    device_id: deviceId,
-    deleted: 0
-  });
+  // Seed starter hydroponic tray & IoT automation devices if empty (even on upgrade from v1)
+  if (data.hydroponic_trays.length === 0) {
+    await putRecord('hydroponic_trays', {
+      id: 'hydro_tray_1',
+      rack_tray: 'Rack A - Tray 1',
+      crop: 'Maize',
+      soak_date: addDaysISO(today, -5),
+      seed_kg: 2,
+      expected_harvest_date: addDaysISO(today, 2),
+      actual_harvest_kg: 0,
+      moisture_ok: 1,
+      mold_alert: 0,
+      status: 'growing',
+      notes: 'Day 5 sprouts 6 inch tall, clean misting',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+  }
 
-  await putRecord('inventory', {
-    id: 'inv_starter_feed',
-    item_name: 'Pre-Starter / Starter Crumble (50kg)',
-    category: 'feed',
-    unit: 'kg',
-    quantity: 150,
-    min_threshold: 50,
-    unit_cost: 42,
-    updated_at: now,
-    device_id: deviceId,
-    deleted: 0
-  });
+  if (data.iot_devices.length === 0) {
+    const starterDevices = [
+      { id: 'dev_fogger_1', name: 'Shed 1 Fogger (फवारा)', device_type: 'fogger' as const, state: 'auto' as const, auto_rule: '{"tempAbove":33}' },
+      { id: 'dev_water_1', name: 'Water Motor / Drinker Pump (पानी)', device_type: 'water_pump' as const, state: 'auto' as const, auto_rule: '{"waterBelow":25}' },
+      { id: 'dev_feeder_1', name: 'Auto Feeder Auger (चारा)', device_type: 'feeder' as const, state: 'off' as const, auto_rule: '{"schedule":"07:00,13:00,17:30"}' },
+      { id: 'dev_heater_1', name: 'Brooder Heater (हीटर)', device_type: 'heater' as const, state: 'auto' as const, auto_rule: '{"tempBelow":29}' },
+      { id: 'dev_cam_1', name: 'Shed 1 IP Camera (कैमरा)', device_type: 'camera' as const, state: 'on' as const, auto_rule: '{}' }
+    ];
+    for (const d of starterDevices) {
+      await putRecord('iot_devices', {
+        ...d,
+        shed: 'Shed 1',
+        stream_url: '',
+        last_triggered_at: '',
+        updated_at: now,
+        device_id: deviceId,
+        deleted: 0
+      });
+    }
+  }
 
-  await putRecord('parties', {
-    id: 'party_mandi_1',
-    name: 'Ramesh Poultry Trader',
-    role: 'buyer',
-    phone: '9876543210',
-    village: 'Main Mandi',
-    opening_balance: 0,
-    updated_at: now,
-    device_id: deviceId,
-    deleted: 0
-  });
-
-  await putRecord('iot_readings', {
-    id: 'iot_seed_1',
-    shed: 'Shed 1',
-    temp_c: 30.5,
-    humidity: 62,
-    ammonia_ppm: 4,
-    brooder_on: 1,
-    water_ok: 1,
-    source: 'manual',
-    recorded_at: now,
-    updated_at: now,
-    device_id: deviceId,
-    deleted: 0
-  });
-
-  localStorage.setItem('gavran_seeded_v1', '1');
+  localStorage.setItem('gavran_seeded_v2', '1');
 }

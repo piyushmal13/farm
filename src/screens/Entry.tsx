@@ -1,10 +1,30 @@
 import { useEffect, useState } from 'react';
-import { Camera, Film, PlusCircle } from 'lucide-react';
-import type { Batch, DailyLog, InventoryItem, Language, MediaItem } from '../types';
+import { Camera, Egg, Film, Hash, MessageCircle, PhoneCall, PlusCircle, Sprout } from 'lucide-react';
+import type {
+  Batch,
+  DailyLog,
+  EggLog,
+  EggSummary,
+  HydroponicCall,
+  HydroponicTray,
+  IncubatorBatch,
+  InventoryItem,
+  Language,
+  MediaItem,
+  MortalityCause
+} from '../types';
 import { t } from '../lib/i18n';
-import { todayISO } from '../lib/poultry';
+import {
+  MORTALITY_CAUSES,
+  addDaysISO,
+  buildWhatsAppUrl,
+  daysBetween,
+  formatINR,
+  todayISO
+} from '../lib/poultry';
 import { getDeviceId, getMediaBlob, putRecord, saveMediaBlob } from '../lib/idb';
 import { Badge, Card } from '../ui';
+import { PhotoCounterModal } from '../components/PhotoCounterModal';
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -24,7 +44,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         ctx?.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
+        resolve(canvas.toDataURL('image/jpeg', 0.8));
       };
       img.onerror = () => resolve(String(reader.result || ''));
       img.src = String(reader.result || '');
@@ -45,37 +65,80 @@ function readFileAsDataUrl(file: File): Promise<string> {
 
 export function Entry({
   lang,
+  initialSub,
   batches,
   logs,
+  eggLogs,
+  incubatorBatches,
+  eggSummary,
   inventory,
+  hydroTrays,
+  hydroCalls,
   mediaItems,
   onRefresh
 }: {
   lang: Language;
+  initialSub?: string;
   batches: Batch[];
   logs: DailyLog[];
+  eggLogs: EggLog[];
+  incubatorBatches: IncubatorBatch[];
+  eggSummary: EggSummary;
   inventory: InventoryItem[];
+  hydroTrays: HydroponicTray[];
+  hydroCalls: HydroponicCall[];
   mediaItems: MediaItem[];
   onRefresh: () => Promise<void>;
 }) {
+  const [sub, setSub] = useState<'flock' | 'hydro' | 'story'>(
+    initialSub === 'hydro' ? 'hydro' : initialSub === 'story' ? 'story' : 'flock'
+  );
+
+  useEffect(() => {
+    if (initialSub === 'hydro' || initialSub === 'story' || initialSub === 'flock') {
+      setSub(initialSub);
+    }
+  }, [initialSub]);
+
   const activeBatches = batches.filter((b) => !b.deleted);
   const [batchId, setBatchId] = useState(activeBatches[0]?.id || '');
   const [date, setDate] = useState(todayISO());
   const [mortality, setMortality] = useState('0');
+  const [mortCause, setMortCause] = useState<MortalityCause>('');
   const [feedKg, setFeedKg] = useState('5');
   const [feedType, setFeedType] = useState<DailyLog['feed_type']>('starter');
-  const [greenFodderKg, setGreenFodderKg] = useState('1');
-  const [waterLiters, setWaterLiters] = useState('12');
+  const [greenFodderKg, setGreenFodderKg] = useState('2');
+  const [waterLiters, setWaterLiters] = useState('14');
   const [avgWeightG, setAvgWeightG] = useState('');
-  const [eggs, setEggs] = useState('0');
   const [symptoms, setSymptoms] = useState('');
   const [notes, setNotes] = useState('');
   const [savedMsg, setSavedMsg] = useState('');
 
-  // Media story state
+  // Egg Ledger state
+  const [eggsLaid, setEggsLaid] = useState('0');
+  const [eggsCracked, setEggsCracked] = useState('0');
+  const [eggsSold, setEggsSold] = useState('0');
+  const [eggsHome, setEggsHome] = useState('0');
+  const [eggsInc, setEggsInc] = useState('0');
+  const [incName, setIncName] = useState('');
+  const [incEggs, setIncEggs] = useState('60');
+
+  // Hydroponic state
+  const [rackTray, setRackTray] = useState('Rack A - Tray 2');
+  const [crop, setCrop] = useState<HydroponicTray['crop']>('Maize');
+  const [seedKg, setSeedKg] = useState('2');
+  const [callName, setCallName] = useState('');
+  const [callPhone, setCallPhone] = useState('');
+  const [callType, setCallType] = useState<HydroponicCall['call_type']>('buy_fodder');
+  const [callQty, setCallQty] = useState('20');
+  const [callRate, setCallRate] = useState('12');
+  const [callNote, setCallNote] = useState('');
+
+  // Media Story + Photo Counter state
   const [mediaCategory, setMediaCategory] = useState<MediaItem['category']>('story');
   const [caption, setCaption] = useState('');
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  const [inspectingMedia, setInspectingMedia] = useState<MediaItem | null>(null);
 
   useEffect(() => {
     if (!batchId && activeBatches[0]?.id) setBatchId(activeBatches[0].id);
@@ -109,12 +172,15 @@ export function Entry({
       batch_id: batchId,
       date,
       mortality: Number(mortality) || 0,
+      mortality_cause: Number(mortality) > 0 ? mortCause : '',
+      suspected_disease: mortCause ? MORTALITY_CAUSES.find((c) => c.value === mortCause)?.en || '' : '',
       feed_kg: usedFeed,
       feed_type: feedType,
       green_fodder_kg: Number(greenFodderKg) || 0,
       water_liters: Number(waterLiters) || 0,
       avg_weight_g: Number(avgWeightG) || 0,
-      eggs_collected: Number(eggs) || 0,
+      eggs_collected: 0,
+      eggs_cracked: 0,
       temp_c: null,
       humidity: null,
       symptoms: symptoms.trim(),
@@ -124,7 +190,6 @@ export function Entry({
       deleted: 0
     });
 
-    // Deduct from matching feed inventory if present
     if (usedFeed > 0) {
       const feedStock = inventory.find((i) => !i.deleted && i.category === 'feed');
       if (feedStock) {
@@ -137,11 +202,153 @@ export function Entry({
       }
     }
 
-    setSavedMsg(lang === 'hi' ? 'दैनिक लॉग सेव हो गया!' : 'Daily log saved!');
+    setSavedMsg(lang === 'hi' ? 'लॉग सेव!' : 'Saved!');
     setTimeout(() => setSavedMsg(''), 2500);
     setMortality('0');
     setSymptoms('');
     setNotes('');
+    await onRefresh();
+  }
+
+  async function handleSaveEggs(e: React.FormEvent) {
+    e.preventDefault();
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    await putRecord('egg_logs', {
+      id: `egg_${Date.now()}`,
+      date,
+      batch_id: batchId,
+      shed: batches.find((b) => b.id === batchId)?.shed || 'Shed 1',
+      laid_count: Number(eggsLaid) || 0,
+      cracked_count: Number(eggsCracked) || 0,
+      sold_count: Number(eggsSold) || 0,
+      home_use_count: Number(eggsHome) || 0,
+      incubator_set_count: Number(eggsInc) || 0,
+      notes: '',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+    setEggsLaid('0');
+    setEggsCracked('0');
+    setEggsSold('0');
+    setEggsHome('0');
+    setEggsInc('0');
+    await onRefresh();
+  }
+
+  async function handleCreateIncubator(e: React.FormEvent) {
+    e.preventDefault();
+    if (!incName.trim()) return;
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    await putRecord('incubator_batches', {
+      id: `inc_${Date.now()}`,
+      name: incName.trim(),
+      set_date: date,
+      eggs_set: Number(incEggs) || 0,
+      fertile_day7: 0,
+      candled_day18: 0,
+      chicks_hatched: 0,
+      temp_c: 37.5,
+      humidity: 55,
+      status: 'incubating',
+      notes: '',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+    setIncName('');
+    await onRefresh();
+  }
+
+  async function updateIncubatorHatch(inc: IncubatorBatch) {
+    const hatched = window.prompt('Enter total chicks hatched:', String(inc.chicks_hatched || inc.eggs_set));
+    if (hatched === null) return;
+    const deviceId = await getDeviceId();
+    await putRecord('incubator_batches', {
+      ...inc,
+      chicks_hatched: Number(hatched) || 0,
+      status: 'hatched',
+      updated_at: new Date().toISOString(),
+      device_id: deviceId
+    });
+    await onRefresh();
+  }
+
+  async function handleAddHydroTray(e: React.FormEvent) {
+    e.preventDefault();
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    const days = crop === 'Azolla' ? 5 : 8;
+    await putRecord('hydroponic_trays', {
+      id: `hydro_${Date.now()}`,
+      rack_tray: rackTray.trim() || 'Rack A',
+      crop,
+      soak_date: date,
+      seed_kg: Number(seedKg) || 1,
+      expected_harvest_date: addDaysISO(date, days),
+      actual_harvest_kg: 0,
+      moisture_ok: 1,
+      mold_alert: 0,
+      status: 'soaking',
+      notes: '',
+      updated_at: now,
+      device_id: deviceId,
+      deleted: 0
+    });
+    await onRefresh();
+  }
+
+  async function harvestHydroTray(tray: HydroponicTray) {
+    const kgStr = window.prompt(
+      `Harvest weight (kg) from ${tray.rack_tray} (${tray.seed_kg}kg seed -> ~${tray.seed_kg * 7}kg fodder):`,
+      String(tray.seed_kg * 7)
+    );
+    if (!kgStr) return;
+    const deviceId = await getDeviceId();
+    await putRecord('hydroponic_trays', {
+      ...tray,
+      actual_harvest_kg: Number(kgStr) || 0,
+      status: 'harvested',
+      updated_at: new Date().toISOString(),
+      device_id: deviceId
+    });
+    await onRefresh();
+  }
+
+  async function toggleTrayMold(tray: HydroponicTray) {
+    const deviceId = await getDeviceId();
+    await putRecord('hydroponic_trays', {
+      ...tray,
+      mold_alert: tray.mold_alert ? 0 : 1,
+      updated_at: new Date().toISOString(),
+      device_id: deviceId
+    });
+    await onRefresh();
+  }
+
+  async function handleAddHydroCall(e: React.FormEvent) {
+    e.preventDefault();
+    if (!callName.trim()) return;
+    const deviceId = await getDeviceId();
+    await putRecord('hydroponic_calls', {
+      id: `hcall_${Date.now()}`,
+      date: todayISO(),
+      caller_name: callName.trim(),
+      phone: callPhone.trim(),
+      call_type: callType,
+      qty_kg: Number(callQty) || 0,
+      rate: Number(callRate) || 0,
+      status: 'open',
+      notes: callNote.trim(),
+      updated_at: new Date().toISOString(),
+      device_id: deviceId,
+      deleted: 0
+    });
+    setCallName('');
+    setCallPhone('');
+    setCallNote('');
     await onRefresh();
   }
 
@@ -156,7 +363,7 @@ export function Entry({
     const dataUrl = isVideo ? await readFileAsDataUrl(file) : await compressImageToDataUrl(file);
     await saveMediaBlob(id, dataUrl);
 
-    await putRecord('media_items', {
+    const newItem: MediaItem = {
       id,
       batch_id: batchId,
       date,
@@ -164,179 +371,417 @@ export function Entry({
       media_type: isVideo ? 'video' : 'image',
       mime_type: isVideo ? file.type || 'video/mp4' : 'image/jpeg',
       filename: file.name,
-      caption: caption.trim() || file.name,
+      caption: caption.trim() || `${mediaCategory} • ${date}`,
+      counted_objects: 0,
+      count_label: '',
+      markers_json: '[]',
       drive_url: '',
       size_bytes: dataUrl.length,
       updated_at: now,
       device_id: deviceId,
       deleted: 0
-    });
-
+    };
+    await putRecord('media_items', newItem);
     setCaption('');
     e.target.value = '';
     await onRefresh();
+    if (!isVideo) {
+      setInspectingMedia(newItem);
+    }
   }
 
-  const recentLogs = logs
-    .filter((l) => !l.deleted)
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 12);
+  async function savePhotoCount(count: number, label: string, markersJson: string) {
+    if (!inspectingMedia) return;
+    const deviceId = await getDeviceId();
+    await putRecord('media_items', {
+      ...inspectingMedia,
+      counted_objects: count,
+      count_label: label,
+      markers_json: markersJson,
+      updated_at: new Date().toISOString(),
+      device_id: deviceId
+    });
+    // If counted eggs, offer instant auto-log into egg ledger
+    if (label === 'eggs' && count > 0 && window.confirm(`Add ${count} counted eggs directly to today's Egg Ledger?`)) {
+      await putRecord('egg_logs', {
+        id: `egg_photo_${Date.now()}`,
+        date: todayISO(),
+        batch_id: inspectingMedia.batch_id || batchId,
+        shed: 'Shed 1',
+        laid_count: count,
+        cracked_count: 0,
+        sold_count: 0,
+        home_use_count: 0,
+        incubator_set_count: 0,
+        notes: `Verified from Photo Counter (${inspectingMedia.caption})`,
+        updated_at: new Date().toISOString(),
+        device_id: deviceId,
+        deleted: 0
+      });
+    }
+    setInspectingMedia(null);
+    await onRefresh();
+  }
 
-  const storyItems = mediaItems
-    .filter((m) => !m.deleted)
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const storyItems = mediaItems.filter((m) => !m.deleted).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const totalCountedPhotos = storyItems.filter((m) => m.counted_objects > 0).length;
 
   return (
-    <div className="list-stack" style={{ gap: 14 }}>
-      <Card
-        title={
-          <>
-            <PlusCircle size={18} color="var(--primary)" />
-            {t('dailyLogTitle', lang)}
-          </>
-        }
-        right={savedMsg && <Badge tone="ok">{savedMsg}</Badge>}
-      >
-        <form onSubmit={handleSaveLog} className="form-grid">
-          <div className="field">
-            <label>Batch / बैच</label>
-            <select value={batchId} onChange={(e) => setBatchId(e.target.value)} required>
-              {activeBatches.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-          </div>
-          <div className="field">
-            <label>Date / तारीख</label>
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
-          </div>
-          <div className="field">
-            <label>Mortality / मृत्यु</label>
-            <input type="number" min="0" value={mortality} onChange={(e) => setMortality(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Feed (kg) / दाना (किग्रा)</label>
-            <input type="number" step="0.1" value={feedKg} onChange={(e) => setFeedKg(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Feed Type / दाना प्रकार</label>
-            <select value={feedType} onChange={(e) => setFeedType(e.target.value as DailyLog['feed_type'])}>
-              <option value="starter">Starter</option>
-              <option value="grower">Grower</option>
-              <option value="finisher">Finisher</option>
-              <option value="layer">Layer</option>
-              <option value="azolla_mix">Azolla / Desi Mix</option>
-            </select>
-          </div>
-          <div className="field">
-            <label>Green Fodder / अजोला-हरा चारा (kg)</label>
-            <input type="number" step="0.1" value={greenFodderKg} onChange={(e) => setGreenFodderKg(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Water (L) / पानी (लीटर)</label>
-            <input type="number" step="0.5" value={waterLiters} onChange={(e) => setWaterLiters(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Avg Weight (g) / औसत वजन (ग्राम)</label>
-            <input type="number" value={avgWeightG} onChange={(e) => setAvgWeightG(e.target.value)} placeholder="Optional" />
-          </div>
-          <div className="field">
-            <label>Eggs / अंडे</label>
-            <input type="number" min="0" value={eggs} onChange={(e) => setEggs(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Symptoms / लक्षण</label>
-            <input value={symptoms} onChange={(e) => setSymptoms(e.target.value)} placeholder="e.g. sneezing, diarrhea" />
-          </div>
-          <div className="field form-full">
-            <label>Notes / नोट्स</label>
-            <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any observation..." />
-          </div>
-          <div className="form-full">
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-              {t('saveEntry', lang)}
-            </button>
-          </div>
-        </form>
-      </Card>
+    <div className="list-stack" style={{ gap: 13 }}>
+      <div className="subtabs">
+        <button className={`subtab-btn ${sub === 'flock' ? 'active' : ''}`} onClick={() => setSub('flock')}>
+          {lang === 'hi' ? 'दैनिक व अंडे' : 'Flock & Eggs'}
+        </button>
+        <button className={`subtab-btn ${sub === 'hydro' ? 'active' : ''}`} onClick={() => setSub('hydro')}>
+          {lang === 'hi' ? 'हाइड्रोपोनिक' : 'Hydroponics'}
+        </button>
+        <button className={`subtab-btn ${sub === 'story' ? 'active' : ''}`} onClick={() => setSub('story')}>
+          {lang === 'hi' ? `फोटो/गिनती (${storyItems.length})` : `Media (${storyItems.length})`}
+        </button>
+      </div>
 
-      <Card
-        title={
-          <>
-            <Camera size={18} color="var(--primary)" />
-            {t('mediaStoryTitle', lang)}
-          </>
-        }
-        right={<Badge tone="info">{storyItems.length}</Badge>}
-      >
-        <div className="form-grid" style={{ marginBottom: 12 }}>
-          <div className="field">
-            <label>Tag / श्रेणी</label>
-            <select value={mediaCategory} onChange={(e) => setMediaCategory(e.target.value as MediaItem['category'])}>
-              <option value="story">Daily Story / ग्रोथ</option>
-              <option value="health">Health / Symptom</option>
-              <option value="feed">Feed / Azolla</option>
-              <option value="shed">Shed / Brooder</option>
-              <option value="sale">Sale / Weighing</option>
-            </select>
-          </div>
-          <div className="field">
-            <label>Caption / विवरण</label>
-            <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="Day 14 weight check..." />
-          </div>
-          <div className="form-full" style={{ display: 'flex', gap: 8 }}>
-            <label className="btn btn-primary" style={{ flex: 1 }}>
-              <Camera size={16} /> Photo
-              <input type="file" accept="image/*" capture="environment" hidden onChange={handleMediaUpload} />
-            </label>
-            <label className="btn btn-secondary" style={{ flex: 1 }}>
-              <Film size={16} /> Video
-              <input type="file" accept="video/*" capture="environment" hidden onChange={handleMediaUpload} />
-            </label>
-          </div>
-        </div>
-
-        <div className="media-grid">
-          {storyItems.map((m) => (
-            <div key={m.id} className="media-card">
-              {mediaUrls[m.id] ? (
-                m.media_type === 'video' ? (
-                  <video src={mediaUrls[m.id]} controls playsInline />
-                ) : (
-                  <img src={mediaUrls[m.id]} alt={m.caption} />
-                )
-              ) : (
-                <div style={{ height: 120, display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>
-                  Media offline
-                </div>
-              )}
-              <div className="media-meta">
-                <div style={{ fontWeight: 700 }}>{m.caption}</div>
-                <div style={{ color: 'var(--muted)' }}>{m.date} • {m.category}</div>
+      {sub === 'flock' && (
+        <>
+          <Card
+            title={
+              <>
+                <PlusCircle size={18} color="var(--primary)" />
+                {t('dailyLogTitle', lang)}
+              </>
+            }
+            right={savedMsg && <Badge tone="ok">{savedMsg}</Badge>}
+          >
+            <form onSubmit={handleSaveLog} className="form-grid">
+              <div className="field">
+                <label>Batch / बैच</label>
+                <select value={batchId} onChange={(e) => setBatchId(e.target.value)} required>
+                  {activeBatches.map((b) => (
+                    <option key={b.id} value={b.id}>{b.name}</option>
+                  ))}
+                </select>
               </div>
-            </div>
-          ))}
-        </div>
-      </Card>
+              <div className="field">
+                <label>Date / तारीख</label>
+                <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+              </div>
+              <div className="field">
+                <label>Mortality / मृत्यु संख्या</label>
+                <input type="number" min="0" value={mortality} onChange={(e) => setMortality(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>Cause / मृत्यु का कारण (Disease)</label>
+                <select value={mortCause} onChange={(e) => setMortCause(e.target.value as MortalityCause)}>
+                  {MORTALITY_CAUSES.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {lang === 'hi' ? c.hi : c.en}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label>Commercial Feed (kg)</label>
+                <input type="number" step="0.1" value={feedKg} onChange={(e) => setFeedKg(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>Feed Type</label>
+                <select value={feedType} onChange={(e) => setFeedType(e.target.value as DailyLog['feed_type'])}>
+                  <option value="starter">Starter</option>
+                  <option value="grower">Grower</option>
+                  <option value="finisher">Finisher</option>
+                  <option value="layer">Layer</option>
+                  <option value="azolla_mix">Azolla Mix</option>
+                  <option value="hydroponic_mix">Hydroponic Mix</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Hydroponic / Green Fodder (kg)</label>
+                <input type="number" step="0.1" value={greenFodderKg} onChange={(e) => setGreenFodderKg(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>Water (L) / Avg Wt (g)</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input type="number" value={waterLiters} onChange={(e) => setWaterLiters(e.target.value)} placeholder="L" />
+                  <input type="number" value={avgWeightG} onChange={(e) => setAvgWeightG(e.target.value)} placeholder="Wt(g)" />
+                </div>
+              </div>
+              <div className="field form-full">
+                <label>Symptoms / Notes / लक्षण</label>
+                <input value={symptoms} onChange={(e) => setSymptoms(e.target.value)} placeholder="e.g. sneezing, loose stool, normal..." />
+              </div>
+              <div className="form-full">
+                <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
+                  {t('saveEntry', lang)}
+                </button>
+              </div>
+            </form>
+          </Card>
 
-      <Card title={lang === 'hi' ? 'हाल की एंट्री' : 'Recent Daily Logs'}>
-        <div className="list-stack">
-          {recentLogs.map((l) => {
-            const b = batches.find((x) => x.id === l.batch_id);
-            return (
-              <div key={l.id} className="row-item">
-                <div>
-                  <div style={{ fontWeight: 700 }}>{l.date} • {b?.name || 'Batch'}</div>
-                  <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
-                    Feed {l.feed_kg}kg ({l.feed_type}) • Green {l.green_fodder_kg}kg • Mort {l.mortality} {l.avg_weight_g ? `• Wt ${l.avg_weight_g}g` : ''}
+          <Card
+            title={
+              <>
+                <Egg size={18} color="var(--warn)" />
+                {t('eggLedgerTitle', lang)}
+              </>
+            }
+            right={<Badge tone="warn">Stock: {eggSummary.eggStock} ({Math.floor(eggSummary.eggStock / 30)}T+{eggSummary.eggStock % 30})</Badge>}
+          >
+            <div className="kpi-grid" style={{ marginBottom: 10 }}>
+              <div className="kpi-box"><div className="kpi-label">Total Laid</div><strong>{eggSummary.totalLaid}</strong></div>
+              <div className="kpi-box"><div className="kpi-label">Sold</div><strong>{eggSummary.totalSold}</strong></div>
+              <div className="kpi-box"><div className="kpi-label">Incubator</div><strong>{eggSummary.totalIncubatorSet}</strong></div>
+              <div className="kpi-box"><div className="kpi-label">Cracked / Home</div><strong>{eggSummary.totalCracked} / {eggSummary.totalHomeUse}</strong></div>
+            </div>
+
+            <form onSubmit={handleSaveEggs} className="form-grid" style={{ marginBottom: 12 }}>
+              <div className="field"><label>Eggs Laid / आज मिले</label><input type="number" min="0" value={eggsLaid} onChange={(e) => setEggsLaid(e.target.value)} /></div>
+              <div className="field"><label>Cracked / टूटे</label><input type="number" min="0" value={eggsCracked} onChange={(e) => setEggsCracked(e.target.value)} /></div>
+              <div className="field"><label>Sold / बेचे</label><input type="number" min="0" value={eggsSold} onChange={(e) => setEggsSold(e.target.value)} /></div>
+              <div className="field"><label>Home / Incubator Set</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input type="number" min="0" value={eggsHome} onChange={(e) => setEggsHome(e.target.value)} placeholder="Home" />
+                  <input type="number" min="0" value={eggsInc} onChange={(e) => setEggsInc(e.target.value)} placeholder="Inc" />
+                </div>
+              </div>
+              <div className="form-full">
+                <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save Egg-by-Egg Entry</button>
+              </div>
+            </form>
+
+            <form onSubmit={handleCreateIncubator} className="form-grid" style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+              <div className="field"><label>New Incubator Batch (21 Days)</label><input value={incName} onChange={(e) => setIncName(e.target.value)} placeholder="e.g. Hatch #3" required /></div>
+              <div className="field"><label>Eggs Set</label><input type="number" value={incEggs} onChange={(e) => setIncEggs(e.target.value)} /></div>
+              <div className="form-full"><button type="submit" className="btn btn-secondary" style={{ width: '100%' }}>+ Start 21-Day Incubator Cycle</button></div>
+            </form>
+
+            <div className="list-stack" style={{ marginTop: 10 }}>
+              {incubatorBatches.filter((i) => !i.deleted).map((inc) => {
+                const day = daysBetween(inc.set_date);
+                const hatchPct = inc.eggs_set > 0 ? Math.round((inc.chicks_hatched / inc.eggs_set) * 100) : 0;
+                return (
+                  <div key={inc.id} className="row-item">
+                    <div>
+                      <div style={{ fontWeight: 700 }}>{inc.name} • Day {Math.min(21, day)}/21</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                        Set: {inc.eggs_set} eggs ({inc.set_date}) {inc.status === 'hatched' ? `• Hatched: ${inc.chicks_hatched} (${hatchPct}%)` : ''}
+                      </div>
+                    </div>
+                    {inc.status === 'incubating' ? (
+                      <button className="btn btn-primary btn-sm" onClick={() => updateIncubatorHatch(inc)}>Record Hatch</button>
+                    ) : (
+                      <Badge tone="ok">{hatchPct}% Hatch</Badge>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {eggLogs.filter((e) => !e.deleted).slice(-5).reverse().map((e) => (
+              <div key={e.id} className="row-item" style={{ marginTop: 6 }}>
+                <div style={{ fontSize: '0.78rem' }}>
+                  <strong>{e.date}</strong> • +{e.laid_count} laid • -{e.sold_count} sold • -{e.cracked_count} cracked
+                </div>
+                <Badge tone="info">Inc {e.incubator_set_count}</Badge>
+              </div>
+            ))}
+          </Card>
+
+          <Card title={lang === 'hi' ? 'हाल के दैनिक लॉग' : 'Recent Flock Logs'}>
+            <div className="list-stack">
+              {logs.filter((l) => !l.deleted).slice(-8).reverse().map((l) => (
+                <div key={l.id} className="row-item">
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{l.date} • Feed {l.feed_kg}kg • Green {l.green_fodder_kg}kg</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                      Mort: {l.mortality} {l.suspected_disease ? `(${l.suspected_disease})` : ''} {l.avg_weight_g ? `• Wt ${l.avg_weight_g}g` : ''}
+                    </div>
+                  </div>
+                  {l.symptoms && <Badge tone="danger">{l.symptoms}</Badge>}
+                </div>
+              ))}
+            </div>
+          </Card>
+        </>
+      )}
+
+      {sub === 'hydro' && (
+        <>
+          <Card
+            title={
+              <>
+                <Sprout size={18} color="var(--primary)" />
+                {t('hydroTitle', lang)}
+              </>
+            }
+          >
+            <form onSubmit={handleAddHydroTray} className="form-grid" style={{ marginBottom: 12 }}>
+              <div className="field"><label>Tray / Rack ID</label><input value={rackTray} onChange={(e) => setRackTray(e.target.value)} required /></div>
+              <div className="field"><label>Crop / चारा फसल</label>
+                <select value={crop} onChange={(e) => setCrop(e.target.value as HydroponicTray['crop'])}>
+                  <option value="Maize">Maize / मक्का (8d)</option>
+                  <option value="Wheat">Wheat / गेहूँ (8d)</option>
+                  <option value="Barley">Barley / जौ (8d)</option>
+                  <option value="Azolla">Azolla / अज़ोला (5d)</option>
+                </select>
+              </div>
+              <div className="field"><label>Seed Weight (kg)</label><input type="number" step="0.5" value={seedKg} onChange={(e) => setSeedKg(e.target.value)} /></div>
+              <div className="field" style={{ justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary">+ Soak / Start Tray</button>
+              </div>
+            </form>
+
+            <div className="list-stack">
+              {hydroTrays.filter((h) => !h.deleted).sort((a, b) => b.soak_date.localeCompare(a.soak_date)).map((tray) => {
+                const age = daysBetween(tray.soak_date);
+                const maxD = tray.crop === 'Azolla' ? 5 : 8;
+                const ready = tray.status !== 'harvested' && (age >= maxD || tray.expected_harvest_date <= todayISO());
+                return (
+                  <div key={tray.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        <div style={{ fontWeight: 700 }}>{tray.rack_tray} • {tray.crop} ({tray.seed_kg}kg seed)</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                          Day {Math.min(maxD, age)}/{maxD} • Harvest: {tray.expected_harvest_date}
+                          {tray.actual_harvest_kg > 0 ? ` • Yield: ${tray.actual_harvest_kg}kg` : ''}
+                        </div>
+                      </div>
+                      <Badge tone={tray.mold_alert ? 'danger' : tray.status === 'harvested' ? 'ok' : ready ? 'warn' : 'info'}>
+                        {tray.mold_alert ? 'MOLD' : tray.status === 'harvested' ? `${tray.actual_harvest_kg}kg` : ready ? 'READY' : `Day ${age}`}
+                      </Badge>
+                    </div>
+                    {tray.status !== 'harvested' && (
+                      <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                        <button className="btn btn-primary btn-sm" onClick={() => harvestHydroTray(tray)}>Harvest &amp; Weigh</button>
+                        <button className="btn btn-secondary btn-sm" onClick={() => toggleTrayMold(tray)}>
+                          {tray.mold_alert ? 'Clear Mold Flag' : 'Flag Mold'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card title={lang === 'hi' ? 'हाइड्रोपोनिक कॉल्स व ऑर्डर पूछताछ' : 'Hydroponic Calls, Inquiries & Seed Leads'}>
+            <form onSubmit={handleAddHydroCall} className="form-grid" style={{ marginBottom: 12 }}>
+              <div className="field"><label>Caller / Party Name</label><input value={callName} onChange={(e) => setCallName(e.target.value)} required /></div>
+              <div className="field"><label>Phone</label><input value={callPhone} onChange={(e) => setCallPhone(e.target.value)} placeholder="10-digit" /></div>
+              <div className="field"><label>Call Type</label>
+                <select value={callType} onChange={(e) => setCallType(e.target.value as HydroponicCall['call_type'])}>
+                  <option value="buy_fodder">Buyer Wants Hydroponic Fodder</option>
+                  <option value="buy_seed">Ordering Maize/Wheat Seed</option>
+                  <option value="sell_hydroponic">Selling Hydroponic Setup/Trays</option>
+                  <option value="training_inquiry">Farm Visit / Training Call</option>
+                </select>
+              </div>
+              <div className="field"><label>Qty (kg) &amp; Rate (₹)</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input type="number" value={callQty} onChange={(e) => setCallQty(e.target.value)} />
+                  <input type="number" value={callRate} onChange={(e) => setCallRate(e.target.value)} />
+                </div>
+              </div>
+              <div className="field form-full"><label>Call Notes</label><input value={callNote} onChange={(e) => setCallNote(e.target.value)} placeholder="Callback time, delivery details..." /></div>
+              <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>+ Log Hydroponic Call</button></div>
+            </form>
+
+            <div className="list-stack">
+              {hydroCalls.filter((c) => !c.deleted).slice().reverse().map((c) => (
+                <div key={c.id} className="row-item">
+                  <div>
+                    <div style={{ fontWeight: 700 }}>{c.caller_name} • {c.qty_kg}kg ({formatINR(c.qty_kg * c.rate)})</div>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>{c.date} • {c.call_type} • {c.notes}</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {c.phone && (
+                      <>
+                        <a href={`tel:${c.phone}`} className="btn btn-secondary btn-sm"><PhoneCall size={14} /></a>
+                        <a href={buildWhatsAppUrl(c.phone, `Namaste ${c.caller_name} ji, Gavran Farm Hydroponic update.`)} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm"><MessageCircle size={14} /></a>
+                      </>
+                    )}
                   </div>
                 </div>
-                {l.symptoms && <Badge tone="danger">{l.symptoms}</Badge>}
+              ))}
+            </div>
+          </Card>
+        </>
+      )}
+
+      {sub === 'story' && (
+        <Card
+          title={
+            <>
+              <Camera size={18} color="var(--primary)" />
+              {t('mediaStoryTitle', lang)}
+            </>
+          }
+          right={<Badge tone="ok">{storyItems.length} Media • {totalCountedPhotos} Counted</Badge>}
+        >
+          <div className="form-grid" style={{ marginBottom: 12 }}>
+            <div className="field">
+              <label>Category / श्रेणी</label>
+              <select value={mediaCategory} onChange={(e) => setMediaCategory(e.target.value as MediaItem['category'])}>
+                <option value="story">Daily Flock Story</option>
+                <option value="eggs">Egg Tray Count</option>
+                <option value="hydroponic">Hydroponic Fodder</option>
+                <option value="health">Health / Symptom</option>
+                <option value="visitor">Gate Visitor / Vehicle</option>
+                <option value="sale">Sale / Weighing</option>
+              </select>
+            </div>
+            <div className="field">
+              <label>Caption / विवरण</label>
+              <input value={caption} onChange={(e) => setCaption(e.target.value)} placeholder="e.g. Morning egg trays" />
+            </div>
+            <div className="form-full" style={{ display: 'flex', gap: 8 }}>
+              <label className="btn btn-primary" style={{ flex: 1 }}>
+                <Camera size={16} /> Photo + Count
+                <input type="file" accept="image/*" capture="environment" hidden onChange={handleMediaUpload} />
+              </label>
+              <label className="btn btn-secondary" style={{ flex: 1 }}>
+                <Film size={16} /> Video
+                <input type="file" accept="video/*" capture="environment" hidden onChange={handleMediaUpload} />
+              </label>
+            </div>
+          </div>
+
+          <div className="media-grid">
+            {storyItems.map((m) => (
+              <div key={m.id} className="media-card">
+                {mediaUrls[m.id] ? (
+                  m.media_type === 'video' ? (
+                    <video src={mediaUrls[m.id]} controls playsInline />
+                  ) : (
+                    <img src={mediaUrls[m.id]} alt={m.caption} onClick={() => setInspectingMedia(m)} style={{ cursor: 'pointer' }} />
+                  )
+                ) : (
+                  <div style={{ height: 120, display: 'grid', placeItems: 'center', color: 'var(--muted)' }}>
+                    Media synced offline
+                  </div>
+                )}
+                <div className="media-meta">
+                  <div style={{ fontWeight: 700 }}>{m.caption}</div>
+                  <div style={{ color: 'var(--muted)', marginBottom: 4 }}>{m.date} • {m.category}</div>
+                  {m.media_type === 'image' && mediaUrls[m.id] && (
+                    <button className="btn btn-secondary btn-sm" style={{ width: '100%' }} onClick={() => setInspectingMedia(m)}>
+                      <Hash size={13} />
+                      {m.counted_objects > 0 ? `Counted: ${m.counted_objects} ${m.count_label}` : 'Tap to Count Objects'}
+                    </button>
+                  )}
+                </div>
               </div>
-            );
-          })}
-        </div>
-      </Card>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {inspectingMedia && mediaUrls[inspectingMedia.id] && (
+        <PhotoCounterModal
+          item={inspectingMedia}
+          imageUrl={mediaUrls[inspectingMedia.id]}
+          onClose={() => setInspectingMedia(null)}
+          onSaveCount={savePhotoCount}
+        />
+      )}
     </div>
   );
 }

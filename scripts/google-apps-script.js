@@ -1,8 +1,8 @@
 /**
- * GAVRAN FARM OS - 100% FREE GOOGLE SHEETS + GOOGLE DRIVE SYNC BRIDGE
- * 
+ * GAVRAN FARM OS - 100% FREE GOOGLE SHEETS + GOOGLE DRIVE SYNC BRIDGE (v2 - Full 15 Tables)
+ *
  * Setup (2 minutes, 100% free forever):
- * 1. Open Google Sheets (sheets.google.com) -> Create a new blank spreadsheet named "Gavran Farm OS".
+ * 1. Open Google Sheets (sheets.google.com) -> Create a new spreadsheet named "Gavran Farm OS".
  * 2. Click Extensions -> Apps Script.
  * 3. Delete existing code, paste this entire file, and Save.
  * 4. Click Deploy -> New deployment -> Type: Web app.
@@ -14,10 +14,17 @@
 const TABLES = [
   'batches',
   'daily_logs',
+  'egg_logs',
+  'incubator_batches',
   'health_events',
   'inventory',
   'parties',
+  'orders',
   'transactions',
+  'hydroponic_trays',
+  'hydroponic_calls',
+  'visitor_logs',
+  'iot_devices',
   'iot_readings',
   'media_items'
 ];
@@ -60,7 +67,6 @@ function doGet(e) {
 function doPost(e) {
   const payload = JSON.parse(e.postData.contents);
 
-  // Optional photo/video backup to Google Drive folder "Gavran Farm Media"
   if (payload.action === 'upload_media' && payload.dataUrl) {
     const folders = DriveApp.getFoldersByName('Gavran Farm Media');
     const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('Gavran Farm Media');

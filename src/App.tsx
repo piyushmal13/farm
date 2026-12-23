@@ -7,9 +7,11 @@ import {
   auditFarmMistakes,
   computeAccountBalances,
   computeBatchMetrics,
+  computeEggSummary,
   computePartyLedgers
 } from './lib/poultry';
 import { syncWithPhoneServer } from './lib/sync';
+import { subscribeLiveServerUpdates } from './api';
 import { Dashboard } from './screens/Dashboard';
 import { Entry } from './screens/Entry';
 import { Health } from './screens/Health';
@@ -20,21 +22,30 @@ import { IoT } from './screens/IoT';
 const EMPTY_DATA: FarmData = {
   batches: [],
   daily_logs: [],
+  egg_logs: [],
+  incubator_batches: [],
   health_events: [],
   inventory: [],
   parties: [],
+  orders: [],
   transactions: [],
+  hydroponic_trays: [],
+  hydroponic_calls: [],
+  visitor_logs: [],
+  iot_devices: [],
   iot_readings: [],
   media_items: []
 };
 
 export default function App() {
   const [lang, setLang] = useState<Language>(
-    () => (localStorage.getItem('gavran_lang') as Language) || 'en'
+    () => (localStorage.getItem('gavran_lang') as Language) || 'hi'
   );
   const [tab, setTab] = useState('home');
+  const [subTab, setSubTab] = useState<string | undefined>(undefined);
   const [data, setData] = useState<FarmData>(EMPTY_DATA);
   const [syncing, setSyncing] = useState(false);
+  const [liveConnected, setLiveConnected] = useState(false);
 
   const refresh = useCallback(async () => {
     await seedStarterDataIfEmpty();
@@ -46,6 +57,21 @@ export default function App() {
     refresh();
   }, [refresh]);
 
+  // Real-time SSE live multi-phone sync subscription
+  useEffect(() => {
+    const unsubscribe = subscribeLiveServerUpdates(async () => {
+      setLiveConnected(true);
+      const res = await syncWithPhoneServer();
+      if (res.ok) await refresh();
+    });
+    return unsubscribe;
+  }, [refresh]);
+
+  function navigate(nextTab: string, nextSub?: string) {
+    setTab(nextTab);
+    setSubTab(nextSub);
+  }
+
   function toggleLang() {
     const next: Language = lang === 'en' ? 'hi' : 'en';
     setLang(next);
@@ -55,7 +81,10 @@ export default function App() {
   async function quickSync() {
     setSyncing(true);
     const res = await syncWithPhoneServer();
-    if (res.ok) await refresh();
+    if (res.ok) {
+      setLiveConnected(true);
+      await refresh();
+    }
     setSyncing(false);
   }
 
@@ -77,6 +106,8 @@ export default function App() {
     [data.transactions, ledgers]
   );
 
+  const eggSummary = useMemo(() => computeEggSummary(data), [data]);
+
   const alerts = useMemo(
     () => auditFarmMistakes(data, metricsList, ledgers),
     [data, metricsList, ledgers]
@@ -87,10 +118,13 @@ export default function App() {
       <header className="topbar">
         <div>
           <div className="topbar-title">{t('appTitle', lang)}</div>
-          <div className="topbar-sub">{t('subtitle', lang)}</div>
+          <div className="topbar-sub">
+            {liveConnected && <span className="live-dot" />}
+            {t('subtitle', lang)}
+          </div>
         </div>
         <div className="topbar-actions">
-          <button className="pill-btn" onClick={quickSync} title="Sync with Host Phone">
+          <button className="pill-btn" onClick={quickSync} title="Sync Phones Now">
             <RefreshCw size={14} className={syncing ? 'spin' : ''} />
             Sync
           </button>
@@ -105,19 +139,27 @@ export default function App() {
         {tab === 'home' && (
           <Dashboard
             lang={lang}
+            data={data}
             metricsList={metricsList}
             alerts={alerts}
             balances={balances}
-            onNavigate={setTab}
+            eggSummary={eggSummary}
+            onNavigate={navigate}
             onRefresh={refresh}
           />
         )}
         {tab === 'entry' && (
           <Entry
             lang={lang}
+            initialSub={subTab}
             batches={data.batches}
             logs={data.daily_logs}
+            eggLogs={data.egg_logs}
+            incubatorBatches={data.incubator_batches}
+            eggSummary={eggSummary}
             inventory={data.inventory}
+            hydroTrays={data.hydroponic_trays}
+            hydroCalls={data.hydroponic_calls}
             mediaItems={data.media_items}
             onRefresh={refresh}
           />
@@ -125,17 +167,22 @@ export default function App() {
         {tab === 'health' && (
           <Health
             lang={lang}
+            initialSub={subTab}
             batches={data.batches}
+            logs={data.daily_logs}
             healthEvents={data.health_events}
             inventory={data.inventory}
+            visitorLogs={data.visitor_logs}
             onRefresh={refresh}
           />
         )}
         {tab === 'sales' && (
           <Sales
             lang={lang}
+            initialSub={subTab}
             batches={data.batches}
             parties={data.parties}
+            orders={data.orders}
             ledgers={ledgers}
             onRefresh={refresh}
           />
@@ -143,6 +190,9 @@ export default function App() {
         {tab === 'money' && (
           <Money
             lang={lang}
+            data={data}
+            metricsList={metricsList}
+            eggSummary={eggSummary}
             batches={data.batches}
             parties={data.parties}
             transactions={data.transactions}
@@ -151,32 +201,38 @@ export default function App() {
           />
         )}
         {tab === 'iot' && (
-          <IoT lang={lang} iotReadings={data.iot_readings} onRefresh={refresh} />
+          <IoT
+            lang={lang}
+            iotDevices={data.iot_devices}
+            iotReadings={data.iot_readings}
+            liveConnected={liveConnected}
+            onRefresh={refresh}
+          />
         )}
       </main>
 
       <nav className="bottom-nav">
-        <button className={`nav-btn ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
+        <button className={`nav-btn ${tab === 'home' ? 'active' : ''}`} onClick={() => navigate('home')}>
           <Home size={19} />
           <span>{t('navHome', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'entry' ? 'active' : ''}`} onClick={() => setTab('entry')}>
+        <button className={`nav-btn ${tab === 'entry' ? 'active' : ''}`} onClick={() => navigate('entry')}>
           <PlusSquare size={19} />
           <span>{t('navEntry', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'health' ? 'active' : ''}`} onClick={() => setTab('health')}>
+        <button className={`nav-btn ${tab === 'health' ? 'active' : ''}`} onClick={() => navigate('health')}>
           <Syringe size={19} />
           <span>{t('navHealth', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'sales' ? 'active' : ''}`} onClick={() => setTab('sales')}>
+        <button className={`nav-btn ${tab === 'sales' ? 'active' : ''}`} onClick={() => navigate('sales')}>
           <ShoppingBag size={19} />
           <span>{t('navSales', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'money' ? 'active' : ''}`} onClick={() => setTab('money')}>
+        <button className={`nav-btn ${tab === 'money' ? 'active' : ''}`} onClick={() => navigate('money')}>
           <BookOpen size={19} />
           <span>{t('navMoney', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'iot' ? 'active' : ''}`} onClick={() => setTab('iot')}>
+        <button className={`nav-btn ${tab === 'iot' ? 'active' : ''}`} onClick={() => navigate('iot')}>
           <Thermometer size={19} />
           <span>{t('navIot', lang)}</span>
         </button>
