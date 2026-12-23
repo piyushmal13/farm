@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Camera, Egg, Film, Hash, MessageCircle, PhoneCall, PlusCircle, Sprout } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Calculator, Camera, Egg, Film, Hash, MessageCircle, PhoneCall, PlusCircle, Scale, Sprout } from 'lucide-react';
 import type {
   Batch,
   DailyLog,
@@ -22,10 +22,72 @@ import {
   formatINR,
   todayISO
 } from '../lib/poultry';
+import {
+  FEED_INGREDIENTS,
+  STAGE_TARGETS,
+  calculateRation,
+  calculateShedSpaceAndEquipment,
+  type FeedStage
+} from '../lib/nutrition';
 import { getDeviceId, getMediaBlob, putRecord, saveMediaBlob } from '../lib/idb';
 import { Badge, Card } from '../ui';
 import { PhotoCounterModal } from '../components/PhotoCounterModal';
 import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
+
+const STAGE_PRESETS: Record<FeedStage, { ageDays: number; weights: Record<string, number> }> = {
+  Starter: {
+    ageDays: 21,
+    weights: {
+      maize: 45,
+      sbm: 22,
+      gnc: 4,
+      rice_polish: 10,
+      shell_grit: 1,
+      mineral_premix: 1.5,
+      hydroponic_sprouts: 12,
+      azolla: 4.5
+    }
+  },
+  Grower: {
+    ageDays: 42,
+    weights: {
+      maize: 50,
+      sbm: 12,
+      gnc: 0,
+      rice_polish: 15,
+      shell_grit: 2,
+      mineral_premix: 1,
+      hydroponic_sprouts: 15,
+      azolla: 5
+    }
+  },
+  Finisher: {
+    ageDays: 75,
+    weights: {
+      maize: 55,
+      sbm: 18,
+      gnc: 0,
+      rice_polish: 8,
+      shell_grit: 2,
+      mineral_premix: 1,
+      hydroponic_sprouts: 12,
+      azolla: 4
+    }
+  },
+  Layer: {
+    ageDays: 150,
+    weights: {
+      maize: 44,
+      sbm: 15,
+      gnc: 0,
+      rice_polish: 12,
+      shell_grit: 8,
+      mineral_premix: 1,
+      hydroponic_sprouts: 15,
+      azolla: 5
+    }
+  }
+};
 
 async function compressImageToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -134,6 +196,32 @@ export function Entry({
   const [callQty, setCallQty] = useState('20');
   const [callRate, setCallRate] = useState('12');
   const [callNote, setCallNote] = useState('');
+
+  // Gavran Feed Formulator & Shed Space Calculator state
+  const activeAliveStats = useMemo(() => {
+    const aliveBatches = batches.filter((b) => !b.deleted && b.status === 'active');
+    if (aliveBatches.length === 0) return { birds: 200, ageDays: 42 };
+    let totalAlive = 0;
+    for (const b of aliveBatches) {
+      const mort = logs
+        .filter((l) => !l.deleted && l.batch_id === b.id)
+        .reduce((s, l) => s + Math.max(0, Number(l.mortality) || 0), 0);
+      totalAlive += Math.max(0, (Number(b.initial_chicks) || 0) - mort);
+    }
+    const firstAge = daysBetween(aliveBatches[0].hatch_date);
+    return {
+      birds: totalAlive > 0 ? totalAlive : 200,
+      ageDays: firstAge > 0 ? firstAge : 42
+    };
+  }, [batches, logs]);
+
+  const [formulatorStage, setFormulatorStage] = useState<FeedStage>('Grower');
+  const [calcBirdsStr, setCalcBirdsStr] = useState(() => String(activeAliveStats.birds));
+  const [calcAgeStr, setCalcAgeStr] = useState(() => String(activeAliveStats.ageDays));
+  const [commercialPriceStr, setCommercialPriceStr] = useState('42');
+  const [weightsKg, setWeightsKg] = useState<Record<string, number>>(
+    () => ({ ...STAGE_PRESETS.Grower.weights })
+  );
 
   // Media Story + Photo Counter state
   const [mediaCategory, setMediaCategory] = useState<MediaItem['category']>('story');
@@ -451,6 +539,24 @@ export function Entry({
   const storyItems = mediaItems.filter((m) => !m.deleted).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
   const totalCountedPhotos = storyItems.filter((m) => m.counted_objects > 0).length;
 
+  const calcBirds = Math.max(0, Number(calcBirdsStr) || 0);
+  const calcAgeDays = Math.max(0, Number(calcAgeStr) || 0);
+  const commercialPrice = Math.max(0, Number(commercialPriceStr) || 0);
+  const ration = calculateRation(weightsKg, calcBirds, formulatorStage, commercialPrice);
+  const shedPlan = calculateShedSpaceAndEquipment(calcBirds, calcAgeDays);
+  const stageMeta = STAGE_TARGETS[formulatorStage];
+
+  function updateIngredientKg(id: string, value: string) {
+    const num = Math.max(0, Number(value) || 0);
+    setWeightsKg((prev) => ({ ...prev, [id]: num }));
+  }
+
+  function applyStagePreset(stage: FeedStage) {
+    setFormulatorStage(stage);
+    setWeightsKg({ ...STAGE_PRESETS[stage].weights });
+    setCalcAgeStr(String(STAGE_PRESETS[stage].ageDays));
+  }
+
   return (
     <div className="list-stack" style={{ gap: 13 }}>
       <div className="subtabs">
@@ -727,6 +833,233 @@ export function Entry({
                   </div>
                 </div>
               ))}
+            </div>
+          </Card>
+
+          <Card
+            title={
+              <>
+                <Scale size={18} color="var(--primary)" />
+                {lang === 'hi' ? 'गावरान दाना फॉर्मूला व शेड कैलकुलेटर' : 'Gavran Feed Formulator & Shed Space Calculator'}
+              </>
+            }
+            right={
+              <Badge
+                tone={
+                  ration.status === 'balanced'
+                    ? 'ok'
+                    : ration.status === 'low_protein'
+                      ? 'danger'
+                      : 'warn'
+                }
+              >
+                {ration.status === 'balanced'
+                  ? 'Balanced Ration'
+                  : ration.status === 'low_protein'
+                    ? 'Low Protein (CP)'
+                    : 'Low Energy (ME)'}
+              </Badge>
+            }
+          >
+            <div className="list-stack" style={{ gap: 12 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div className="chip-row">
+                  {(['Starter', 'Grower', 'Finisher', 'Layer'] as FeedStage[]).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      className={`chip-btn ${formulatorStage === st ? 'selected' : ''}`}
+                      onClick={() => setFormulatorStage(st)}
+                    >
+                      {st} ({STAGE_TARGETS[st].ageWeeks})
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => applyStagePreset(formulatorStage)}
+                >
+                  Load {formulatorStage} Mix
+                </button>
+              </div>
+
+              <div className="form-grid">
+                <div className="field">
+                  <label>Flock Size (Birds)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={calcBirdsStr}
+                    onChange={(e) => setCalcBirdsStr(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Bird Age (Days)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={calcAgeStr}
+                    onChange={(e) => setCalcAgeStr(e.target.value)}
+                  />
+                </div>
+                <div className="field form-full">
+                  <label>Commercial Feed Price Comparison (₹/kg)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={commercialPriceStr}
+                    onChange={(e) => setCommercialPriceStr(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="kpi-grid">
+                <div className="kpi-box">
+                  <div className="kpi-label">Crude Protein (CP)</div>
+                  <div
+                    className="kpi-value"
+                    style={{ color: ration.status === 'low_protein' ? 'var(--danger)' : 'var(--primary)' }}
+                  >
+                    {ration.cpPct.toFixed(1)}%
+                  </div>
+                  <div className="kpi-sub">
+                    Target {stageMeta.cpRangePct[0]}–{stageMeta.cpRangePct[1]}%
+                  </div>
+                </div>
+                <div className="kpi-box">
+                  <div className="kpi-label">Energy (ME)</div>
+                  <div
+                    className="kpi-value"
+                    style={{ color: ration.status === 'low_energy' ? 'var(--accent)' : 'var(--primary)' }}
+                  >
+                    {ration.meKcal} kcal
+                  </div>
+                  <div className="kpi-sub">Target {ration.targetMeKcal} kcal/kg</div>
+                </div>
+                <div className="kpi-box">
+                  <div className="kpi-label">Mix Cost / kg</div>
+                  <div className="kpi-value">₹{ration.costPerKg.toFixed(2)}</div>
+                  <div className="kpi-sub">
+                    {formatINR(ration.dailyBatchCost)}/day ({ration.totalKg.toFixed(1)}kg batch)
+                  </div>
+                </div>
+                <div className="kpi-box">
+                  <div className="kpi-label">Daily ₹ Savings</div>
+                  <div
+                    className="kpi-value"
+                    style={{ color: ration.dailySavingsInr >= 0 ? 'var(--primary)' : 'var(--danger)' }}
+                  >
+                    {formatINR(ration.dailySavingsInr)}
+                  </div>
+                  <div className="kpi-sub">{ration.greenSharePct.toFixed(1)}% green fodder</div>
+                </div>
+              </div>
+
+              <div className="list-stack" style={{ gap: 8 }}>
+                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--muted)' }}>
+                  Adjust Ingredient Weights (kg per batch mix):
+                </div>
+                {FEED_INGREDIENTS.map((ing) => {
+                  const val = weightsKg[ing.id] ?? 0;
+                  const sharePct = ration.totalKg > 0 ? (val / ration.totalKg) * 100 : 0;
+                  const overMax = sharePct > ing.maxPct + 0.1;
+                  return (
+                    <div
+                      key={ing.id}
+                      style={{
+                        border: '1px solid var(--border)',
+                        borderRadius: 10,
+                        padding: '8px 10px',
+                        background: 'var(--surface)'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                        <div>
+                          <span style={{ fontWeight: 700, fontSize: '0.84rem' }}>{ing.name}</span>
+                          <span style={{ fontSize: '0.72rem', color: 'var(--muted)', marginLeft: 6 }}>
+                            ₹{ing.pricePerKg}/kg • {ing.cpPct}% CP
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {overMax && <Badge tone="warn">Max {ing.maxPct}%</Badge>}
+                          <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--muted)' }}>
+                            {sharePct.toFixed(0)}%
+                          </span>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <input
+                          type="range"
+                          min="0"
+                          max={ing.category === 'mineral' ? 15 : 80}
+                          step="0.5"
+                          value={val}
+                          aria-label={`${ing.name} kg slider`}
+                          onChange={(e) => updateIngredientKg(ing.id, e.target.value)}
+                          style={{ flex: 1, accentColor: 'var(--primary)' }}
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={val}
+                          aria-label={`${ing.name} kg`}
+                          onChange={(e) => updateIngredientKg(ing.id, e.target.value)}
+                          style={{
+                            width: 74,
+                            minHeight: 38,
+                            padding: '6px 8px',
+                            border: '1px solid var(--border)',
+                            borderRadius: 8,
+                            fontSize: '0.88rem',
+                            textAlign: 'right'
+                          }}
+                        />
+                        <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>kg</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div
+                style={{
+                  borderTop: '1px solid var(--border)',
+                  paddingTop: 12
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <span style={{ fontWeight: 800, fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Calculator size={16} color="var(--primary)" />
+                    Shed Space &amp; Equipment ({calcBirds} birds)
+                  </span>
+                  <Badge tone="info">{shedPlan.stageLabel}</Badge>
+                </div>
+                <div className="kpi-grid">
+                  <div className="kpi-box">
+                    <div className="kpi-label">Shed Sq.ft</div>
+                    <div className="kpi-value">{shedPlan.requiredSqFt}</div>
+                    <div className="kpi-sub">Deep-litter floor</div>
+                  </div>
+                  <div className="kpi-box">
+                    <div className="kpi-label">Drinkers</div>
+                    <div className="kpi-value">{shedPlan.drinkersNeeded}</div>
+                    <div className="kpi-sub">Bell / Nipple</div>
+                  </div>
+                  <div className="kpi-box">
+                    <div className="kpi-label">Feeders</div>
+                    <div className="kpi-value">{shedPlan.feedersNeeded}</div>
+                    <div className="kpi-sub">Hanging / Linear</div>
+                  </div>
+                  <div className="kpi-box">
+                    <div className="kpi-label">Brooder Bulbs</div>
+                    <div className="kpi-value">{shedPlan.brooderBulbsNeeded}</div>
+                    <div className="kpi-sub">{calcAgeDays <= 21 ? '0-3w heating' : 'Not needed'}</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </Card>
         </>

@@ -27,6 +27,7 @@ export function addDaysISO(dateStr: string, days: number): string {
 export function daysBetween(startDate: string, endDate = todayISO()): number {
   const a = new Date(`${startDate}T00:00:00Z`).getTime();
   const b = new Date(`${endDate}T00:00:00Z`).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   return Math.max(0, Math.floor((b - a) / 86400000));
 }
 
@@ -206,6 +207,11 @@ export function generateVaccineSchedule(batch: Batch, deviceId: string): HealthE
   }));
 }
 
+function nonNegativeFinite(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 export function computeBatchMetrics(
   batch: Batch,
   logs: DailyLog[],
@@ -214,27 +220,30 @@ export function computeBatchMetrics(
 ): BatchMetrics {
   const batchLogs = logs
     .filter((l) => l.batch_id === batch.id && !l.deleted)
-    .sort((a, b) => a.date.localeCompare(b.date));
+    .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 
   const ageDays = daysBetween(batch.hatch_date);
   const bench = getGavranBenchmarks(ageDays);
 
-  const totalMortality = batchLogs.reduce((s, l) => s + (Number(l.mortality) || 0), 0);
-  const aliveBirds = Math.max(0, batch.initial_chicks - totalMortality);
-  const mortalityPct = batch.initial_chicks > 0 ? (totalMortality / batch.initial_chicks) * 100 : 0;
+  const initialChicks = nonNegativeFinite(batch.initial_chicks);
+  const totalMortality = batchLogs.reduce((s, l) => s + nonNegativeFinite(l.mortality), 0);
+  const aliveBirds = Math.max(0, initialChicks - totalMortality);
+  const mortalityPct = initialChicks > 0 ? Math.min(100, (totalMortality / initialChicks) * 100) : 0;
 
-  const totalFeedKg = batchLogs.reduce((s, l) => s + (Number(l.feed_kg) || 0), 0);
-  const totalGreenFodderKg = batchLogs.reduce((s, l) => s + (Number(l.green_fodder_kg) || 0), 0);
-  const totalEggs = batchLogs.reduce((s, l) => s + (Number(l.eggs_collected) || 0), 0);
+  const totalFeedKg = batchLogs.reduce((s, l) => s + nonNegativeFinite(l.feed_kg), 0);
+  const totalGreenFodderKg = batchLogs.reduce((s, l) => s + nonNegativeFinite(l.green_fodder_kg), 0);
+  const totalEggs = batchLogs.reduce((s, l) => s + nonNegativeFinite(l.eggs_collected), 0);
 
-  const weightedLogs = batchLogs.filter((l) => Number(l.avg_weight_g) > 0);
+  const weightedLogs = batchLogs.filter((l) => nonNegativeFinite(l.avg_weight_g) > 0);
   const latestWeightG =
-    weightedLogs.length > 0 ? Number(weightedLogs[weightedLogs.length - 1].avg_weight_g) : bench.targetWeightG;
+    weightedLogs.length > 0 ? nonNegativeFinite(weightedLogs[weightedLogs.length - 1].avg_weight_g) : bench.targetWeightG;
 
   let expectedFeedKgToDate = 0;
-  for (let d = 0; d <= ageDays; d++) {
-    const b = getGavranBenchmarks(d);
-    expectedFeedKgToDate += (b.dailyFeedGPerBird * aliveBirds) / 1000;
+  if (aliveBirds > 0) {
+    for (let d = 0; d <= ageDays; d++) {
+      const b = getGavranBenchmarks(d);
+      expectedFeedKgToDate += (b.dailyFeedGPerBird * aliveBirds) / 1000;
+    }
   }
 
   const totalLiveMassKg = (aliveBirds * latestWeightG) / 1000;
@@ -243,16 +252,17 @@ export function computeBatchMetrics(
   const batchTx = transactions.filter((tx) => tx.batch_id === batch.id && !tx.deleted);
   const healthCost = healthEvents
     .filter((h) => h.batch_id === batch.id && !h.deleted)
-    .reduce((s, h) => s + (Number(h.cost) || 0), 0);
+    .reduce((s, h) => s + nonNegativeFinite(h.cost), 0);
 
   const txExpense = batchTx
     .filter((tx) => tx.type === 'expense')
-    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+    .reduce((s, tx) => s + nonNegativeFinite(tx.amount), 0);
 
-  const totalExpense = (Number(batch.chick_cost) || 0) + txExpense + healthCost;
+  const chickCost = nonNegativeFinite(batch.chick_cost);
+  const totalExpense = chickCost + txExpense + healthCost;
   const totalRevenue = batchTx
     .filter((tx) => tx.type === 'income')
-    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+    .reduce((s, tx) => s + nonNegativeFinite(tx.amount), 0);
 
   const netProfit = totalRevenue - totalExpense;
   const costPerBird = aliveBirds > 0 ? totalExpense / aliveBirds : 0;
@@ -623,4 +633,31 @@ export function buildWhatsAppUrl(phone: string, message: string): string {
 export function buildSmsUrl(phone: string, message: string): string {
   const digits = phone.replace(/\D/g, '');
   return `sms:${digits}?body=${encodeURIComponent(message)}`;
+}
+
+/** Copies text using the Clipboard API with a textarea fallback for LAN / WebView contexts. */
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for non-HTTPS LAN / WebView contexts
+  }
+  if (typeof document === 'undefined') return false;
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    textarea.remove();
+    return ok;
+  } catch {
+    return false;
+  }
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Home, Languages, RefreshCw, ShieldCheck, ShoppingBag, Sprout } from 'lucide-react';
+import { ArrowLeft, BookOpen, Home, Languages, RefreshCw, ShieldCheck, ShoppingBag, Sprout } from 'lucide-react';
 import type { FarmData, Language } from './types';
 import { t } from './lib/i18n';
 import { loadAllData, seedStarterDataIfEmpty } from './lib/idb';
@@ -12,6 +12,7 @@ import {
 } from './lib/poultry';
 import { getSyncConfig, syncWithCloudOrServer } from './lib/sync';
 import { subscribeLiveServerUpdates } from './api';
+import { CustomerPortal } from './components/CustomerPortal';
 import { Dashboard } from './screens/Dashboard';
 import { Entry } from './screens/Entry';
 import { Health } from './screens/Health';
@@ -41,6 +42,13 @@ export default function App() {
   const [lang, setLang] = useState<Language>(
     () => (localStorage.getItem('gavran_lang_v2') as Language) || 'en'
   );
+  const [urlBatchId, setUrlBatchId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const param = new URLSearchParams(window.location.search).get('batch');
+    return param && param.trim() ? param.trim() : null;
+  });
+  const [previewBatchId, setPreviewBatchId] = useState<string | null>(null);
+  const [localReady, setLocalReady] = useState(false);
   const [tab, setTab] = useState('home');
   const [subTab, setSubTab] = useState<string | undefined>(undefined);
   const [data, setData] = useState<FarmData>(EMPTY_DATA);
@@ -76,9 +84,12 @@ export default function App() {
   }, [loadLocal, triggerCloudSync]);
 
   useEffect(() => {
-    loadLocal().then(() => {
-      if (navigator.onLine) triggerCloudSync();
-    });
+    loadLocal()
+      .catch(() => {})
+      .finally(() => {
+        setLocalReady(true);
+        if (navigator.onLine) triggerCloudSync();
+      });
     const onOnline = () => triggerCloudSync();
     window.addEventListener('online', onOnline);
     return () => {
@@ -86,6 +97,19 @@ export default function App() {
       if (autoSyncTimer.current) clearTimeout(autoSyncTimer.current);
     };
   }, [loadLocal, triggerCloudSync]);
+
+  const closeCustomerPortal = useCallback(() => {
+    setPreviewBatchId(null);
+    setUrlBatchId(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('batch')) {
+        url.searchParams.delete('batch');
+        window.history.replaceState({}, '', url.toString());
+      }
+    }
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     const unsubscribe = subscribeLiveServerUpdates(async () => {
@@ -137,6 +161,42 @@ export default function App() {
     [data, metricsList, ledgers]
   );
 
+  const activePortalBatchId = previewBatchId || urlBatchId;
+  if (activePortalBatchId) {
+    if (!localReady && !previewBatchId) {
+      return (
+        <div className="app-shell">
+          <header className="topbar">
+            <div>
+              <div className="topbar-title">Know Your Gavran Bird</div>
+              <div className="topbar-sub">Farm-to-Table Batch Traceability</div>
+            </div>
+            <button type="button" className="pill-btn" onClick={closeCustomerPortal}>
+              <ArrowLeft size={16} aria-hidden="true" />
+              <span>Return to Farm App</span>
+            </button>
+          </header>
+          <main className="main-content">
+            <section className="card">
+              <div style={{ fontSize: '0.88rem', color: 'var(--muted)' }}>
+                Loading verified batch traceability record...
+              </div>
+            </section>
+          </main>
+        </div>
+      );
+    }
+
+    return (
+      <CustomerPortal
+        batchId={activePortalBatchId}
+        data={data}
+        metrics={metricsList.find((m) => m.batch.id === activePortalBatchId)}
+        onCloseToFarm={closeCustomerPortal}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -169,6 +229,7 @@ export default function App() {
             balances={balances}
             eggSummary={eggSummary}
             onNavigate={navigate}
+            onPreviewBatch={(id) => setPreviewBatchId(id)}
             onRefresh={refresh}
           />
         )}
@@ -180,6 +241,7 @@ export default function App() {
             parties={data.parties}
             orders={data.orders}
             ledgers={ledgers}
+            transactions={data.transactions}
             onRefresh={refresh}
           />
         )}
@@ -203,6 +265,7 @@ export default function App() {
           <Health
             lang={lang}
             initialSub={subTab}
+            data={data}
             batches={data.batches}
             logs={data.daily_logs}
             healthEvents={data.health_events}

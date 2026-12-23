@@ -46,7 +46,14 @@ const dict = {
   iotMonitor: { en: 'Shed Sensors, Relays & Live Cameras', hi: 'शेड सेंसर, ऑटो मशीनें व लाइव कैमरा' },
   syncNow: { en: 'Sync Cloud Now', hi: 'क्लाउड सिंक करें' },
   exportBackup: { en: 'Download Backup', hi: 'बैकअप डाउनलोड' },
-  importBackup: { en: 'Restore Backup', hi: 'बैकअप रीस्टोर' }
+  importBackup: { en: 'Restore Backup', hi: 'बैकअप रीस्टोर' },
+
+  qrTrace: { en: 'QR Batch Traceability', hi: 'QR बैच ट्रैकिंग' },
+  feedFormulator: { en: 'Feed Formulator', hi: 'दाना मिश्रण फॉर्मूला' },
+  biosecurityScore: { en: 'Biosecurity Score', hi: 'बायोसिक्योरिटी स्कोर' },
+  breakEven: { en: 'Break-Even Analysis', hi: 'ब्रेक-ईवन (लागत वसूली)' },
+  marketingKit: { en: 'Marketing Kit', hi: 'मार्केटिंग किट' },
+  esp32Firmware: { en: 'ESP32 Shed Firmware', hi: 'ESP32 शेड फर्मवेयर' }
 } as const;
 
 export type DictKey = keyof typeof dict;

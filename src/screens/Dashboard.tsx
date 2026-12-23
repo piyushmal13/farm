@@ -1,18 +1,24 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
   Coins,
+  Copy,
+  Download,
   Egg,
+  Eye,
   MessageCircle,
   Package,
   Plus,
+  QrCode,
   ShieldCheck,
   ShoppingBag,
   Skull,
   Sprout,
-  TrendingUp
+  TrendingUp,
+  X
 } from 'lucide-react';
 import type {
   AccountBalances,
@@ -28,10 +34,15 @@ import {
   buildWhatsAppUrl,
   computeDailySeries,
   computeHydroponicStats,
+  copyTextToClipboard,
   formatINR,
   generateVaccineSchedule,
   todayISO
 } from '../lib/poultry';
+import { computeWithdrawalStatus } from '../lib/biosecurity';
+import { computeBatchEconomics } from '../lib/economics';
+import { downloadQrCrateLabelHtml } from '../lib/marketing';
+import { buildBatchShareUrl, buildCustomerTraceSummary, generateQrDataUrl } from '../lib/qr';
 import { getDeviceId, loadDemoPreviewData, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
 import { CashflowBarChart } from '../components/Charts';
@@ -45,6 +56,7 @@ export function Dashboard({
   balances,
   eggSummary,
   onNavigate,
+  onPreviewBatch,
   onRefresh
 }: {
   lang: Language;
@@ -54,6 +66,7 @@ export function Dashboard({
   balances: AccountBalances;
   eggSummary: EggSummary;
   onNavigate: (tab: string, sub?: string) => void;
+  onPreviewBatch?: (batchId: string) => void;
   onRefresh: () => Promise<void>;
 }) {
   const [quickKind, setQuickKind] = useState<QuickActionKind>(null);
@@ -64,6 +77,36 @@ export function Dashboard({
   const [initialChicks, setInitialChicks] = useState('');
   const [shed, setShed] = useState('Shed 1');
   const [chickCost, setChickCost] = useState('');
+  const [qrModalMetrics, setQrModalMetrics] = useState<BatchMetrics | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrLoading, setQrLoading] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
+
+  useEffect(() => {
+    if (!qrModalMetrics) {
+      setQrDataUrl('');
+      setQrLoading(false);
+      setCopiedShareLink(false);
+      return;
+    }
+    let cancelled = false;
+    setQrLoading(true);
+    setCopiedShareLink(false);
+    const shareUrl = buildBatchShareUrl(qrModalMetrics.batch.id);
+    generateQrDataUrl(shareUrl)
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      })
+      .finally(() => {
+        if (!cancelled) setQrLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [qrModalMetrics]);
 
   const today = todayISO();
   const activeMetrics = metricsList.filter((m) => m.batch.status === 'active');
@@ -318,6 +361,7 @@ export function Dashboard({
           <div className="list-stack">
             {metricsList.map((m) => {
               const cyclePct = Math.min(100, Math.round((m.ageDays / (m.batch.target_sale_days || 85)) * 100));
+              const econ = computeBatchEconomics(m);
               return (
                 <div key={m.batch.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -335,6 +379,42 @@ export function Dashboard({
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', color: 'var(--muted)', marginTop: 4 }}>
                     <span>Wt: {m.latestWeightG}g (target {m.targetWeightG}g)</span>
                     <span>Feed: {m.totalFeedKg.toFixed(1)}kg • Invested: {formatINR(m.totalExpense)}</span>
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      marginTop: 8,
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--border)'
+                    }}
+                  >
+                    <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
+                      <span>
+                        Break-Even:{' '}
+                        <strong style={{ color: 'var(--text)' }}>
+                          {econ.breakEvenPerKg > 0 ? `${formatINR(econ.breakEvenPerKg)}/kg` : '—'}
+                        </strong>
+                      </span>
+                      <span style={{ margin: '0 6px' }}>•</span>
+                      <span>
+                        Proj. Profit:{' '}
+                        <strong style={{ color: econ.projectedProfit >= 0 ? 'var(--primary-dark)' : 'var(--danger)' }}>
+                          {formatINR(econ.projectedProfit)}
+                        </strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setQrModalMetrics(m)}
+                    >
+                      <QrCode size={14} />
+                      {lang === 'hi' ? 'QR व ग्राहक पेज' : 'QR & Customer Page'}
+                    </button>
                   </div>
                 </div>
               );
@@ -386,6 +466,134 @@ export function Dashboard({
         onClose={() => setQuickKind(null)}
         onSaved={onRefresh}
       />
+
+      {qrModalMetrics && (() => {
+        const shareUrl = buildBatchShareUrl(qrModalMetrics.batch.id);
+        const batchHealth = data.health_events.filter(
+          (h) => !h.deleted && h.batch_id === qrModalMetrics.batch.id
+        );
+        const traceSummary = buildCustomerTraceSummary(
+          qrModalMetrics.batch,
+          qrModalMetrics,
+          data.health_events,
+          data.daily_logs
+        );
+        const withdrawalCheck = computeWithdrawalStatus(batchHealth);
+        const withdrawalSafe =
+          traceSummary.antibioticSafety.status === 'safe' && withdrawalCheck.safeToSell;
+
+        return (
+          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="QR and Customer Page">
+            <div className="modal-card">
+              <div className="card-header">
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: '1rem' }}>
+                    {lang === 'hi' ? 'QR कोड व ग्राहक पेज' : 'QR & Customer Page'}
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: 2 }}>
+                    {qrModalMetrics.batch.name} • Day {qrModalMetrics.ageDays} ({traceSummary.breed})
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setQrModalMetrics(null)}
+                  aria-label="Close modal"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className={`qr-card ${withdrawalSafe ? '' : 'accent'}`}>
+                {qrLoading ? (
+                  <div style={{ padding: '44px 12px', color: 'var(--muted)', fontSize: '0.84rem' }}>
+                    Generating scannable QR code...
+                  </div>
+                ) : qrDataUrl ? (
+                  <img src={qrDataUrl} alt={`Batch QR for ${qrModalMetrics.batch.name}`} />
+                ) : (
+                  <div style={{ padding: '24px 12px', color: 'var(--danger)', fontSize: '0.84rem' }}>
+                    Unable to render QR image
+                  </div>
+                )}
+
+                <Badge tone={withdrawalSafe ? 'ok' : 'danger'}>
+                  {withdrawalSafe ? 'Antibiotic Withdrawal Safe' : 'Withdrawal Hold Active'}
+                </Badge>
+
+                <div
+                  style={{
+                    width: '100%',
+                    fontSize: '0.74rem',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                    background: 'var(--surface-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: '8px 10px',
+                    wordBreak: 'break-all',
+                    color: 'var(--text)'
+                  }}
+                >
+                  {shareUrl}
+                </div>
+              </div>
+
+              <div className="list-stack" style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ width: '100%' }}
+                  onClick={async () => {
+                    const ok = await copyTextToClipboard(shareUrl);
+                    if (ok) {
+                      setCopiedShareLink(true);
+                      setTimeout(() => setCopiedShareLink(false), 2500);
+                    }
+                  }}
+                >
+                  {copiedShareLink ? <Check size={16} /> : <Copy size={16} />}
+                  {copiedShareLink ? 'Copied Share Link!' : 'Copy Share Link'}
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ width: '100%' }}
+                  disabled={!qrDataUrl}
+                  onClick={() =>
+                    downloadQrCrateLabelHtml({
+                      batchName: qrModalMetrics.batch.name,
+                      breed: traceSummary.breed,
+                      hatchDate: qrModalMetrics.batch.hatch_date,
+                      ageDays: qrModalMetrics.ageDays,
+                      qrDataUrl,
+                      shareUrl,
+                      withdrawalSafe
+                    })
+                  }
+                >
+                  <Download size={16} />
+                  Download Printable Crate Tag
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: '100%' }}
+                  onClick={() => {
+                    const targetId = qrModalMetrics.batch.id;
+                    setQrModalMetrics(null);
+                    onPreviewBatch?.(targetId);
+                  }}
+                >
+                  <Eye size={16} />
+                  Preview Customer View
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

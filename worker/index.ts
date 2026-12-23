@@ -50,6 +50,146 @@ async function verifyFarmPin(request: Request, expectedPin?: string): Promise<bo
   return diff === 0;
 }
 
+type MediaBlobRow = {
+  mime_type: string;
+  data_url: string;
+};
+
+function extractMediaId(pathname: string): string {
+  return pathname.slice('/api/media/'.length).replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function buildMediaResponse(row: MediaBlobRow): Response {
+  const base64 = row.data_url.includes(',') ? row.data_url.split(',')[1] : row.data_url;
+  const bin = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const mimeType = row.mime_type || 'application/octet-stream';
+  const headers: Record<string, string> = {
+    'Content-Type': mimeType,
+    'X-Content-Type-Options': 'nosniff',
+    ...CORS_HEADERS
+  };
+  if (!/^(image\/(jpeg|jpg|png|webp|gif)|video\/)/i.test(mimeType)) {
+    headers['Content-Disposition'] = 'attachment';
+  }
+  return new Response(bin, { headers });
+}
+
+async function handlePublicBatch(url: URL, env: Env): Promise<Response> {
+  const batchId = (url.searchParams.get('id') || '').trim();
+  if (!batchId) {
+    return jsonResponse({ ok: false, error: 'Missing id query parameter' }, 400);
+  }
+
+  const batch = await env.DB.prepare(
+    `SELECT id, name, breed, hatch_date, shed, status
+     FROM batches
+     WHERE id = ? AND deleted = 0`
+  )
+    .bind(batchId)
+    .first<{
+      id: string;
+      name: string;
+      breed: string;
+      hatch_date: string;
+      shed: string;
+      status: string;
+    }>();
+
+  if (!batch) {
+    return jsonResponse({ ok: false, error: 'Batch not found' }, 404);
+  }
+
+  const [metricsRow, vaccinesRes, mediaRes] = await Promise.all([
+    env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(mortality), 0) AS totalMortality,
+         COALESCE(SUM(feed_kg), 0) AS totalFeedKg,
+         COALESCE(SUM(green_fodder_kg), 0) AS totalGreenFodderKg
+       FROM daily_logs
+       WHERE batch_id = ? AND deleted = 0`
+    )
+      .bind(batchId)
+      .first<{
+        totalMortality: number;
+        totalFeedKg: number;
+        totalGreenFodderKg: number;
+      }>(),
+    env.DB.prepare(
+      `SELECT name, done_date
+       FROM health_events
+       WHERE batch_id = ? AND deleted = 0 AND status = 'done' AND type = 'vaccine'
+       ORDER BY done_date ASC, scheduled_date ASC`
+    )
+      .bind(batchId)
+      .all<{ name: string; done_date: string }>(),
+    env.DB.prepare(
+      `SELECT id, media_type, category, caption, date
+       FROM media_items
+       WHERE batch_id = ? AND deleted = 0 AND COALESCE(category, '') != 'visitor'
+       ORDER BY date DESC, updated_at DESC`
+    )
+      .bind(batchId)
+      .all<{
+        id: string;
+        media_type: string;
+        category: string;
+        caption: string;
+        date: string;
+      }>()
+  ]);
+
+  return jsonResponse({
+    ok: true,
+    batch: {
+      id: batch.id,
+      name: batch.name,
+      breed: batch.breed,
+      hatch_date: batch.hatch_date,
+      shed: batch.shed,
+      status: batch.status
+    },
+    metrics: {
+      totalMortality: Number(metricsRow?.totalMortality ?? 0),
+      totalFeedKg: Number(metricsRow?.totalFeedKg ?? 0),
+      totalGreenFodderKg: Number(metricsRow?.totalGreenFodderKg ?? 0)
+    },
+    vaccines: (vaccinesRes.results || []).map((v) => ({
+      name: v.name,
+      done_date: v.done_date || ''
+    })),
+    mediaIds: (mediaRes.results || []).map((m) => ({
+      id: m.id,
+      media_type: m.media_type,
+      category: m.category,
+      caption: m.caption || '',
+      date: m.date
+    }))
+  });
+}
+
+async function tryServePublicBatchMedia(url: URL, env: Env): Promise<Response | null> {
+  const id = extractMediaId(url.pathname);
+  if (!id) return null;
+
+  const batchIdParam = (url.searchParams.get('batchId') || '').trim();
+  const baseSql = `SELECT mb.mime_type, mb.data_url
+    FROM media_blobs mb
+    INNER JOIN media_items mi ON mi.id = mb.id
+    INNER JOIN batches b ON b.id = mi.batch_id
+    WHERE mb.id = ?
+      AND mi.deleted = 0
+      AND mi.batch_id IS NOT NULL
+      AND mi.batch_id != ''
+      AND COALESCE(mi.category, '') != 'visitor'
+      AND b.deleted = 0`;
+
+  const row = batchIdParam
+    ? await env.DB.prepare(`${baseSql} AND mi.batch_id = ?`).bind(id, batchIdParam).first<MediaBlobRow>()
+    : await env.DB.prepare(baseSql).bind(id).first<MediaBlobRow>();
+
+  return row ? buildMediaResponse(row) : null;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -69,12 +209,21 @@ export default {
       });
     }
 
-    const authorized = await verifyFarmPin(request, env.FARM_SYNC_PIN);
-    if (!authorized) {
-      return jsonResponse({ ok: false, error: 'Unauthorized: invalid X-Farm-Key PIN' }, 401);
-    }
-
     try {
+      // Public read-only anonymized QR traceability endpoints (before verifyFarmPin)
+      if (url.pathname === '/api/batch-public' && request.method === 'GET') {
+        return await handlePublicBatch(url, env);
+      }
+
+      if (url.pathname.startsWith('/api/media/') && request.method === 'GET') {
+        const publicMedia = await tryServePublicBatchMedia(url, env);
+        if (publicMedia) return publicMedia;
+      }
+
+      const authorized = await verifyFarmPin(request, env.FARM_SYNC_PIN);
+      if (!authorized) {
+        return jsonResponse({ ok: false, error: 'Unauthorized: invalid X-Farm-Key PIN' }, 401);
+      }
       if (url.pathname === '/api/sync/pull' && request.method === 'GET') {
         const since = url.searchParams.get('since') || '';
         const data: Record<string, unknown[]> = {};
@@ -142,16 +291,13 @@ export default {
       }
 
       if (url.pathname.startsWith('/api/media/') && request.method === 'GET') {
-        const id = url.pathname.replace('/api/media/', '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const id = extractMediaId(url.pathname);
+        if (!id) return jsonResponse({ ok: false, error: 'Media not found' }, 404);
         const row = await env.DB.prepare(`SELECT mime_type, data_url FROM media_blobs WHERE id = ?`)
           .bind(id)
-          .first<{ mime_type: string; data_url: string }>();
+          .first<MediaBlobRow>();
         if (!row) return jsonResponse({ ok: false, error: 'Media not found' }, 404);
-        const base64 = row.data_url.includes(',') ? row.data_url.split(',')[1] : row.data_url;
-        const bin = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-        return new Response(bin, {
-          headers: { 'Content-Type': row.mime_type, ...CORS_HEADERS }
-        });
+        return buildMediaResponse(row);
       }
 
       if (url.pathname === '/api/iot/ingest' && request.method === 'POST') {

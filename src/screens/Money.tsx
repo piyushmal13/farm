@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BookOpen, Check, Cloud, Copy, Download, RefreshCw, Shield, Smartphone, Upload, Users, Wallet } from 'lucide-react';
+import { BookOpen, Check, Cloud, Copy, Download, Printer, RefreshCw, Shield, Smartphone, Upload, Users, Wallet } from 'lucide-react';
 import type {
   AccountBalances,
   Batch,
@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { t } from '../lib/i18n';
 import { computeHydroponicStats, formatINR, todayISO } from '../lib/poultry';
+import { openPrintableBatchReport } from '../lib/economics';
 import { clearAllLocalData, getDeviceId, loadDemoPreviewData, putRecord } from '../lib/idb';
 import {
   exportFullBackupJson,
@@ -64,6 +65,7 @@ export function Money({
   const [paidAmount, setPaidAmount] = useState('');
   const [desc, setDesc] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
+  const [reportBatchId, setReportBatchId] = useState('');
 
   // Staff attendance
   const [workerName, setWorkerName] = useState('');
@@ -262,6 +264,9 @@ export function Money({
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, 10);
 
+  const selectedReportMetrics =
+    metricsList.find((m) => m.batch.id === reportBatchId) || metricsList[0];
+
   return (
     <div className="list-stack" style={{ gap: 14 }}>
       <div className="subtabs">
@@ -367,7 +372,7 @@ export function Money({
               </>
             }
             right={
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 <select value={filterType} onChange={(e) => setFilterType(e.target.value as 'all' | 'income' | 'expense')} style={{ padding: '6px 8px', borderRadius: 8 }}>
                   <option value="all">All</option>
                   <option value="income">Sales / In</option>
@@ -379,6 +384,58 @@ export function Money({
               </div>
             }
           >
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingBottom: 10,
+                marginBottom: 10,
+                borderBottom: '1px solid var(--border)'
+              }}
+            >
+              {metricsList.length > 1 ? (
+                <select
+                  value={selectedReportMetrics?.batch.id || ''}
+                  onChange={(e) => setReportBatchId(e.target.value)}
+                  style={{
+                    flex: '1 1 160px',
+                    minHeight: 38,
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    background: '#fff'
+                  }}
+                >
+                  {metricsList.map((m) => (
+                    <option key={m.batch.id} value={m.batch.id}>
+                      {m.batch.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                  {selectedReportMetrics
+                    ? `Batch Report: ${selectedReportMetrics.batch.name}`
+                    : 'Add a batch on Home to generate Batch P&L Report'}
+                </span>
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={!selectedReportMetrics}
+                onClick={() =>
+                  selectedReportMetrics &&
+                  openPrintableBatchReport(selectedReportMetrics, transactions)
+                }
+              >
+                <Printer size={14} />
+                Print / Save Batch P&amp;L Report
+              </button>
+            </div>
+
             <div className="list-stack">
               {visibleTx.length === 0 ? (
                 <div style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>

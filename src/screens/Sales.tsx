@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle, ClipboardCheck, MessageCircle, PhoneCall, ShoppingBag, Users } from 'lucide-react';
+import { Check, CheckCircle, ClipboardCheck, Clock, Copy, Megaphone, MessageCircle, PhoneCall, ShoppingBag, Users } from 'lucide-react';
 import type { Batch, FarmOrder, Language, OrderStatus, Party, PartyLedger, PartyRole, Transaction } from '../types';
 import { t } from '../lib/i18n';
-import { buildSmsUrl, buildWhatsAppUrl, formatINR, todayISO } from '../lib/poultry';
+import { buildSmsUrl, buildWhatsAppUrl, copyTextToClipboard, formatINR, todayISO } from '../lib/poultry';
+import { computeCreditAging } from '../lib/economics';
+import { MARKETING_TEMPLATES } from '../lib/marketing';
+import { buildBatchShareUrl } from '../lib/qr';
 import { getDeviceId, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
 import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
@@ -14,6 +17,7 @@ export function Sales({
   parties,
   orders,
   ledgers,
+  transactions,
   onRefresh
 }: {
   lang: Language;
@@ -22,6 +26,7 @@ export function Sales({
   parties: Party[];
   orders: FarmOrder[];
   ledgers: PartyLedger[];
+  transactions: Transaction[];
   onRefresh: () => Promise<void>;
 }) {
   const [sub, setSub] = useState<'orders' | 'dispatch' | 'crm'>(
@@ -71,6 +76,9 @@ export function Sales({
   const [pAddress, setPAddress] = useState('');
   const [pItems, setPItems] = useState('Desi Murgi + Eggs');
   const [pRate, setPRate] = useState('350');
+  const [marketingPartyId, setMarketingPartyId] = useState('');
+  const [marketingBatchId, setMarketingBatchId] = useState(() => activeBatches[0]?.id || '');
+  const [copiedTplId, setCopiedTplId] = useState<string | null>(null);
   const [modalConfig, setModalConfig] = useState<ActionModalConfig | null>(null);
 
   function handleSelectOrderParty(id: string) {
@@ -360,6 +368,13 @@ export function Sales({
       if (a.status !== 'delivered' && b.status === 'delivered') return -1;
       return a.delivery_date.localeCompare(b.delivery_date);
     });
+  const creditAging = computeCreditAging(ledgers, transactions);
+  const overdueByPartyName = new Map(creditAging.overdueParties.map((p) => [p.name, p]));
+  const selectedMarketingParty = activeParties.find((p) => p.id === marketingPartyId);
+  const selectedMarketingBatch =
+    activeBatches.find((b) => b.id === marketingBatchId) || activeBatches[0];
+  const farmPhone =
+    typeof window !== 'undefined' ? localStorage.getItem('gavran_farm_phone') || '' : '';
 
   return (
     <div className="list-stack" style={{ gap: 13 }}>
@@ -534,79 +549,241 @@ export function Sales({
       )}
 
       {sub === 'crm' && (
-        <Card
-          title={
-            <>
-              <Users size={18} color="var(--primary)" />
-              {t('partyKhata', lang)}
-            </>
-          }
-          right={
-            <button className="btn btn-primary btn-sm" onClick={() => setShowNewParty(!showNewParty)}>
-              {t('addParty', lang)}
-            </button>
-          }
-        >
-          {showNewParty && (
-            <form onSubmit={handleAddParty} className="form-grid" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
-              <div className="field"><label>Hotel / Buyer Name *</label><input value={pName} onChange={(e) => setPName(e.target.value)} required /></div>
-              <div className="field"><label>Role</label>
-                <select value={pRole} onChange={(e) => setPRole(e.target.value as PartyRole)}>
-                  <option value="buyer_hotel">Hotel / Restaurant / Dhaba</option>
-                  <option value="buyer_retail">Retail / Home Customer</option>
-                  <option value="buyer_mandi">Mandi / Wholesale Trader</option>
-                  <option value="supplier">Feed / Med Supplier</option>
-                  <option value="hatchery">Hatchery</option>
-                  <option value="worker">Worker / Staff</option>
-                </select>
+        <>
+          <Card
+            title={
+              <>
+                <Users size={18} color="var(--primary)" />
+                {t('partyKhata', lang)}
+              </>
+            }
+            right={
+              <button className="btn btn-primary btn-sm" onClick={() => setShowNewParty(!showNewParty)}>
+                {t('addParty', lang)}
+              </button>
+            }
+          >
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                padding: 10,
+                background: 'var(--bg)',
+                marginBottom: 12
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Clock size={14} color="var(--primary)" />
+                  Credit Aging (Udhar Receivables)
+                </span>
+                <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                  0-7d / 8-30d / 30d+
+                </span>
               </div>
-              <div className="field"><label>Phone / WhatsApp</label><input value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="10-digit" /></div>
-              <div className="field"><label>Regular Rate (₹/kg)</label><input type="number" value={pRate} onChange={(e) => setPRate(e.target.value)} /></div>
-              <div className="field"><label>Area / Village</label><input value={pVillage} onChange={(e) => setPVillage(e.target.value)} /></div>
-              <div className="field"><label>Preferred Items</label><input value={pItems} onChange={(e) => setPItems(e.target.value)} /></div>
-              <div className="field form-full"><label>Full Shop / Hotel Address</label><input value={pAddress} onChange={(e) => setPAddress(e.target.value)} /></div>
-              <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save to CRM</button></div>
-            </form>
-          )}
-
-          <div className="list-stack">
-            {ledgers.map((l) => {
-              const reminder = `Namaste ${l.party.name} ji, Gavran Farm ka pending Udhar hisab: ${formatINR(l.balance)}. Kripya payment bhej dein.`;
-              return (
-                <div key={l.party.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <div style={{ fontWeight: 800 }}>{l.party.name}</div>
-                      <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
-                        {l.party.role} • {l.party.village || 'Local'} {l.party.regular_rate > 0 ? `• Rate ₹${l.party.regular_rate}` : ''}
-                      </div>
-                      {l.party.preferred_items && (
-                        <div style={{ fontSize: '0.73rem', color: 'var(--muted)' }}>Prefers: {l.party.preferred_items}</div>
-                      )}
-                    </div>
-                    <Badge tone={l.balance > 0 ? 'warn' : l.balance < 0 ? 'danger' : 'ok'}>
-                      {l.balance > 0 ? `Lena: ${formatINR(l.balance)}` : l.balance < 0 ? `Dena: ${formatINR(Math.abs(l.balance))}` : 'Settled'}
-                    </Badge>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                    {l.balance !== 0 && (
-                      <button className="btn btn-primary btn-sm" onClick={() => settlePayment(l)}>Settle / Jama</button>
-                    )}
-                    {l.party.phone && (
-                      <>
-                        <a href={`tel:${l.party.phone}`} className="btn btn-secondary btn-sm"><PhoneCall size={13} /> Call</a>
-                        <a href={buildWhatsAppUrl(l.party.phone, l.balance > 0 ? reminder : `Namaste ${l.party.name} ji, fresh Desi Gavran Murgi & Eggs available today!`)} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm">
-                          <MessageCircle size={13} /> WhatsApp
-                        </a>
-                        {l.balance > 0 && <a href={buildSmsUrl(l.party.phone, reminder)} className="btn btn-secondary btn-sm">SMS</a>}
-                      </>
-                    )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+                <div className="kpi-box" style={{ padding: 9 }}>
+                  <div className="kpi-label">0–7d</div>
+                  <div className="kpi-value" style={{ fontSize: '1.02rem', color: 'var(--primary)' }}>
+                    {formatINR(creditAging.bucket0to7)}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </Card>
+                <div className="kpi-box" style={{ padding: 9 }}>
+                  <div className="kpi-label">8–30d</div>
+                  <div className="kpi-value" style={{ fontSize: '1.02rem', color: 'var(--accent)' }}>
+                    {formatINR(creditAging.bucket8to30)}
+                  </div>
+                </div>
+                <div className="kpi-box" style={{ padding: 9 }}>
+                  <div className="kpi-label">30d+</div>
+                  <div className="kpi-value" style={{ fontSize: '1.02rem', color: 'var(--danger)' }}>
+                    {formatINR(creditAging.bucket30plus)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {showNewParty && (
+              <form onSubmit={handleAddParty} className="form-grid" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
+                <div className="field"><label>Hotel / Buyer Name *</label><input value={pName} onChange={(e) => setPName(e.target.value)} required /></div>
+                <div className="field"><label>Role</label>
+                  <select value={pRole} onChange={(e) => setPRole(e.target.value as PartyRole)}>
+                    <option value="buyer_hotel">Hotel / Restaurant / Dhaba</option>
+                    <option value="buyer_retail">Retail / Home Customer</option>
+                    <option value="buyer_mandi">Mandi / Wholesale Trader</option>
+                    <option value="supplier">Feed / Med Supplier</option>
+                    <option value="hatchery">Hatchery</option>
+                    <option value="worker">Worker / Staff</option>
+                  </select>
+                </div>
+                <div className="field"><label>Phone / WhatsApp</label><input value={pPhone} onChange={(e) => setPPhone(e.target.value)} placeholder="10-digit" /></div>
+                <div className="field"><label>Regular Rate (₹/kg)</label><input type="number" value={pRate} onChange={(e) => setPRate(e.target.value)} /></div>
+                <div className="field"><label>Area / Village</label><input value={pVillage} onChange={(e) => setPVillage(e.target.value)} /></div>
+                <div className="field"><label>Preferred Items</label><input value={pItems} onChange={(e) => setPItems(e.target.value)} /></div>
+                <div className="field form-full"><label>Full Shop / Hotel Address</label><input value={pAddress} onChange={(e) => setPAddress(e.target.value)} /></div>
+                <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save to CRM</button></div>
+              </form>
+            )}
+
+            <div className="list-stack">
+              {ledgers.map((l) => {
+                const overdue = overdueByPartyName.get(l.party.name);
+                const reminder = `Namaste ${l.party.name} ji, Gavran Farm ka pending Udhar hisab: ${formatINR(l.balance)}. Kripya payment bhej dein.`;
+                return (
+                  <div key={l.party.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div>
+                        <div style={{ fontWeight: 800 }}>{l.party.name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                          {l.party.role} • {l.party.village || 'Local'} {l.party.regular_rate > 0 ? `• Rate ₹${l.party.regular_rate}` : ''}
+                        </div>
+                        {l.party.preferred_items && (
+                          <div style={{ fontSize: '0.73rem', color: 'var(--muted)' }}>Prefers: {l.party.preferred_items}</div>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                        <Badge tone={l.balance > 0 ? 'warn' : l.balance < 0 ? 'danger' : 'ok'}>
+                          {l.balance > 0 ? `Lena: ${formatINR(l.balance)}` : l.balance < 0 ? `Dena: ${formatINR(Math.abs(l.balance))}` : 'Settled'}
+                        </Badge>
+                        {l.balance > 0 && overdue && (
+                          <Badge tone={overdue.daysOld > 30 ? 'danger' : overdue.daysOld > 7 ? 'warn' : 'info'}>
+                            {overdue.daysOld}d due
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      {l.balance !== 0 && (
+                        <button className="btn btn-primary btn-sm" onClick={() => settlePayment(l)}>Settle / Jama</button>
+                      )}
+                      {l.party.phone && (
+                        <>
+                          <a href={`tel:${l.party.phone}`} className="btn btn-secondary btn-sm"><PhoneCall size={13} /> Call</a>
+                          <a href={buildWhatsAppUrl(l.party.phone, l.balance > 0 ? reminder : `Namaste ${l.party.name} ji, fresh Desi Gavran Murgi & Eggs available today!`)} target="_blank" rel="noreferrer" className="btn btn-whatsapp btn-sm">
+                            <MessageCircle size={13} /> WhatsApp
+                          </a>
+                          {l.balance > 0 && <a href={buildSmsUrl(l.party.phone, reminder)} className="btn btn-secondary btn-sm">SMS</a>}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card
+            title={
+              <>
+                <Megaphone size={18} color="var(--primary)" />
+                WhatsApp Hotel &amp; Retail Pitch Templates
+              </>
+            }
+            right={<Badge tone="ok">{MARKETING_TEMPLATES.length} Ready</Badge>}
+          >
+            <div className="list-stack" style={{ gap: 10 }}>
+              <div className="form-grid">
+                <div className="field">
+                  <label>Send To (Optional Buyer)</label>
+                  <select value={marketingPartyId} onChange={(e) => setMarketingPartyId(e.target.value)}>
+                    <option value="">Pick Contact inside WhatsApp</option>
+                    {activeParties.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} {p.phone ? `(${p.phone})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Attach Batch QR Trace Link</label>
+                  <select value={marketingBatchId} onChange={(e) => setMarketingBatchId(e.target.value)}>
+                    {activeBatches.length === 0 ? (
+                      <option value="">No active batch yet</option>
+                    ) : (
+                      activeBatches.map((b) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              {MARKETING_TEMPLATES.map((tpl) => {
+                const traceUrl = selectedMarketingBatch
+                  ? buildBatchShareUrl(selectedMarketingBatch.id)
+                  : 'Available on request';
+                let formattedMessage = tpl.messageTemplate.replace(/\{\{batchTraceUrl\}\}/g, traceUrl);
+                if (selectedMarketingParty?.name) {
+                  formattedMessage = formattedMessage.replace(
+                    /\[(Hotel \/ Dhaba Name|Resident \/ Society Name|Customer Name|Farmer \/ Dairy Name)\]/g,
+                    selectedMarketingParty.name
+                  );
+                }
+                if (selectedMarketingParty && selectedMarketingParty.regular_rate > 0) {
+                  formattedMessage = formattedMessage.replace(/\[Rate\]/g, String(selectedMarketingParty.regular_rate));
+                }
+                if (farmPhone) {
+                  formattedMessage = formattedMessage.replace(/\[Farm Phone\]/g, farmPhone);
+                }
+                const targetPhone = selectedMarketingParty?.phone || '';
+
+                return (
+                  <div key={tpl.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>{tpl.title}</div>
+                        <div style={{ fontSize: '0.73rem', color: 'var(--muted)' }}>{tpl.audience}</div>
+                      </div>
+                    </div>
+                    <pre
+                      style={{
+                        margin: '6px 0',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'var(--bg)',
+                        border: '1px solid var(--border)',
+                        fontFamily: 'inherit',
+                        fontSize: '0.75rem',
+                        color: 'var(--text)',
+                        whiteSpace: 'pre-wrap',
+                        maxHeight: 120,
+                        overflowY: 'auto'
+                      }}
+                    >
+                      {formattedMessage}
+                    </pre>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      <a
+                        href={buildWhatsAppUrl(targetPhone, formattedMessage)}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-whatsapp btn-sm"
+                        style={{ flex: 1 }}
+                      >
+                        <MessageCircle size={14} />
+                        1-Tap Send WhatsApp
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={async () => {
+                          const ok = await copyTextToClipboard(formattedMessage);
+                          if (ok) {
+                            setCopiedTplId(tpl.id);
+                            setTimeout(() => setCopiedTplId(null), 2000);
+                          }
+                        }}
+                      >
+                        {copiedTplId === tpl.id ? <Check size={14} /> : <Copy size={14} />}
+                        {copiedTplId === tpl.id ? 'Copied!' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        </>
       )}
       {modalConfig && (
         <ActionModal config={modalConfig} onClose={() => setModalConfig(null)} />

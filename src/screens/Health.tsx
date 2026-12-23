@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   Camera,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  Download,
   Droplets,
   Fan,
   Flame,
@@ -10,6 +16,7 @@ import {
   Power,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Syringe,
   Thermometer,
   Utensils
@@ -17,6 +24,7 @@ import {
 import type {
   Batch,
   DailyLog,
+  FarmData,
   HealthEvent,
   InventoryItem,
   IotDevice,
@@ -29,9 +37,17 @@ import {
   SYMPTOM_CATALOG,
   buildWhatsAppUrl,
   computeMortalityByCause,
+  copyTextToClipboard,
   diagnoseSymptoms,
   todayISO
 } from '../lib/poultry';
+import { computeBiosecurityScore, computeWithdrawalStatus } from '../lib/biosecurity';
+import {
+  AUTOMATION_PRESETS,
+  generateEsp32Firmware,
+  type AutomationPreset
+} from '../lib/esp32Template';
+import { getSyncConfig } from '../lib/sync';
 import { sendIotRelayCommand } from '../api';
 import { getDeviceId, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
@@ -41,6 +57,7 @@ import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 export function Health({
   lang,
   initialSub,
+  data,
   batches,
   logs,
   healthEvents,
@@ -53,6 +70,7 @@ export function Health({
 }: {
   lang: Language;
   initialSub?: string;
+  data: FarmData;
   batches: Batch[];
   logs: DailyLog[];
   healthEvents: HealthEvent[];
@@ -104,6 +122,25 @@ export function Health({
   const [newDevType, setNewDevType] = useState<IotDevice['device_type']>('camera');
   const [newDevRule, setNewDevRule] = useState('{"tempAbove":33}');
   const [newStreamUrl, setNewStreamUrl] = useState('');
+  const [presetMsg, setPresetMsg] = useState('');
+
+  // ESP32 Firmware generator state
+  const [espShed, setEspShed] = useState('Shed 1');
+  const [espServerUrl, setEspServerUrl] = useState(() => {
+    const cfg = getSyncConfig();
+    if (cfg.serverUrl) return cfg.serverUrl;
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+      !window.location.hostname.endsWith('github.io')
+    ) {
+      return window.location.origin;
+    }
+    return 'http://192.168.1.100:4000';
+  });
+  const [espPin, setEspPin] = useState(() => getSyncConfig().farmPin);
+  const [copiedEsp32, setCopiedEsp32] = useState(false);
+  const [showEspCode, setShowEspCode] = useState(false);
 
   const [modalConfig, setModalConfig] = useState<ActionModalConfig | null>(null);
 
@@ -252,6 +289,58 @@ export function Health({
     await onRefresh();
   }
 
+  async function applyAutomationPreset(preset: AutomationPreset) {
+    const deviceId = await getDeviceId();
+    const now = new Date().toISOString();
+    const targetShed = shed.trim() || 'Shed 1';
+    const existing = iotDevices.find(
+      (d) => !d.deleted && d.shed === targetShed && d.device_type === preset.deviceType
+    );
+
+    if (existing) {
+      await putRecord('iot_devices', {
+        ...existing,
+        state: 'auto',
+        auto_rule: preset.autoRuleJson,
+        last_triggered_at: now,
+        updated_at: now,
+        device_id: deviceId
+      });
+      await sendIotRelayCommand(existing.id, 'auto');
+    } else {
+      await putRecord('iot_devices', {
+        id: `dev_${preset.deviceType}_${Date.now()}`,
+        shed: targetShed,
+        name: preset.name,
+        device_type: preset.deviceType,
+        state: 'auto',
+        auto_rule: preset.autoRuleJson,
+        stream_url: '',
+        last_triggered_at: now,
+        updated_at: now,
+        device_id: deviceId,
+        deleted: 0
+      });
+    }
+    setPresetMsg(`Applied: ${preset.name}`);
+    setTimeout(() => setPresetMsg(''), 2500);
+    await onRefresh();
+  }
+
+  function downloadEsp32Ino(code: string) {
+    if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'gavran-shed-esp32.ino';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   async function handleAddDevice(e: React.FormEvent) {
     e.preventDefault();
     if (!newDevName.trim()) return;
@@ -308,6 +397,17 @@ export function Health({
 
   const diagnoses = diagnoseSymptoms(selectedSymptoms);
   const mortBreakdown = computeMortalityByCause(logs);
+  const biosecurity = computeBiosecurityScore(data);
+  const withdrawal = computeWithdrawalStatus(healthEvents);
+  const bioGradeTone =
+    biosecurity.grade === 'A'
+      ? 'ok'
+      : biosecurity.grade === 'B'
+        ? 'info'
+        : biosecurity.grade === 'C'
+          ? 'warn'
+          : 'danger';
+  const firmwareCode = generateEsp32Firmware(espServerUrl, espShed, espPin);
   const today = todayISO();
   const sortedHealth = [...healthEvents]
     .filter((h) => !h.deleted)
@@ -340,6 +440,86 @@ export function Health({
 
       {sub === 'health' && (
         <>
+          <Card
+            title={
+              <>
+                <ShieldCheck size={18} color="var(--primary)" />
+                {t('biosecurityScore', lang)}
+              </>
+            }
+            right={
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <Badge tone={bioGradeTone}>
+                  {biosecurity.score}/100 • Grade {biosecurity.grade}
+                </Badge>
+                <Badge tone={withdrawal.safeToSell ? 'ok' : 'danger'}>
+                  {withdrawal.safeToSell ? 'Withdrawal Safe' : 'Withdrawal Hold'}
+                </Badge>
+              </div>
+            }
+          >
+            <div className="list-stack" style={{ gap: 10 }}>
+              <div className={`gauge-bar ${biosecurity.score < 70 ? 'accent' : ''}`}>
+                <div style={{ width: `${Math.max(8, biosecurity.score)}%` }}>
+                  {biosecurity.score}%
+                </div>
+              </div>
+
+              <div
+                className={`alert-item ${withdrawal.safeToSell ? 'alert-info' : 'alert-critical'}`}
+                style={
+                  withdrawal.safeToSell
+                    ? {
+                        background: 'var(--primary-light)',
+                        borderColor: 'var(--primary)',
+                        color: 'var(--primary-dark)'
+                      }
+                    : undefined
+                }
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 9 }}>
+                  {withdrawal.safeToSell ? (
+                    <CheckCircle2 size={18} color="#14532D" style={{ flexShrink: 0, marginTop: 2 }} />
+                  ) : (
+                    <AlertTriangle size={18} color="#DC2626" style={{ flexShrink: 0, marginTop: 2 }} />
+                  )}
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '0.86rem' }}>
+                      Antibiotic Withdrawal Safety:{' '}
+                      {withdrawal.safeToSell
+                        ? 'Safe to Sell'
+                        : `Hold Until ${withdrawal.clearDate}`}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', marginTop: 2 }}>
+                      {withdrawal.reason}
+                    </div>
+                    {withdrawal.lastTreatment && (
+                      <div style={{ fontSize: '0.73rem', opacity: 0.9, marginTop: 2 }}>
+                        Last Treatment: {withdrawal.lastTreatment}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="list-stack" style={{ gap: 6 }}>
+                {biosecurity.factors.map((f) => (
+                  <div key={f.label} className="row-item" style={{ alignItems: 'flex-start' }}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>{f.label}</div>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--muted)', marginTop: 2 }}>
+                        {f.tip}
+                      </div>
+                    </div>
+                    <Badge tone={f.points >= Math.round(f.maxPoints * 0.8) ? 'ok' : f.points >= Math.round(f.maxPoints * 0.5) ? 'warn' : 'danger'}>
+                      {f.points}/{f.maxPoints}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </Card>
+
           <Card
             title={
               <>
@@ -588,6 +768,132 @@ export function Health({
               <div className="field"><label>Ammonia (ppm)</label><input type="number" value={ammonia} onChange={(e) => setAmmonia(e.target.value)} /></div>
               <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Log Shed Sensor Reading</button></div>
             </form>
+          </Card>
+
+          <Card
+            title={
+              <>
+                <Sparkles size={18} color="var(--primary)" />
+                Automation Presets ({shed || 'Shed 1'})
+              </>
+            }
+            right={presetMsg && <Badge tone="ok">{presetMsg}</Badge>}
+          >
+            <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginBottom: 10 }}>
+              1-tap apply proven Gavran shed rules to automatic relays on {shed || 'Shed 1'}:
+            </div>
+            <div className="list-stack" style={{ gap: 8 }}>
+              {AUTOMATION_PRESETS.map((preset) => {
+                const isActive = relays.some(
+                  (d) =>
+                    d.shed === (shed.trim() || 'Shed 1') &&
+                    d.device_type === preset.deviceType &&
+                    d.state === 'auto' &&
+                    d.auto_rule === preset.autoRuleJson
+                );
+                return (
+                  <div key={preset.id} className="row-item" style={{ flexWrap: 'wrap' }}>
+                    <div style={{ flex: '1 1 220px' }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>{preset.name}</div>
+                      <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>{preset.description}</div>
+                      <div style={{ fontSize: '0.71rem', color: 'var(--primary-dark)', marginTop: 2 }}>
+                        Rule: <code>{preset.autoRuleJson}</code>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${isActive ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => applyAutomationPreset(preset)}
+                    >
+                      {isActive ? (
+                        <>
+                          <Check size={14} /> Active (AUTO)
+                        </>
+                      ) : (
+                        '1-Tap Apply'
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <Card
+            title={
+              <>
+                <Cpu size={18} color="var(--primary)" />
+                {t('esp32Firmware', lang)} (.ino)
+              </>
+            }
+            right={<Badge tone="info">Free DIY Hardware</Badge>}
+          >
+            <div className="list-stack" style={{ gap: 10 }}>
+              <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                Flash onto any ESP32 + DHT22 + 4-channel relay board. Polls your server every 10s with automatic offline hysteresis fail-safe.
+              </div>
+              <div className="form-grid">
+                <div className="field">
+                  <label>Target Shed Name</label>
+                  <input value={espShed} onChange={(e) => setEspShed(e.target.value)} placeholder="Shed 1" />
+                </div>
+                <div className="field">
+                  <label>Security PIN (X-Farm-Key)</label>
+                  <input
+                    type="password"
+                    value={espPin}
+                    onChange={(e) => setEspPin(e.target.value)}
+                    placeholder="Optional farm PIN"
+                  />
+                </div>
+                <div className="field form-full">
+                  <label>Server / Worker Base URL</label>
+                  <input
+                    value={espServerUrl}
+                    onChange={(e) => setEspServerUrl(e.target.value)}
+                    placeholder="https://gavran-farm-api.workers.dev"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ flex: '1 1 220px' }}
+                  onClick={async () => {
+                    const ok = await copyTextToClipboard(firmwareCode);
+                    if (ok) {
+                      setCopiedEsp32(true);
+                      setTimeout(() => setCopiedEsp32(false), 2500);
+                    }
+                  }}
+                >
+                  {copiedEsp32 ? <Check size={16} /> : <Copy size={16} />}
+                  {copiedEsp32 ? 'Copied ESP32 Firmware (.ino)!' : 'Copy Free ESP32 Hardware Firmware (.ino)'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => downloadEsp32Ino(firmwareCode)}
+                >
+                  <Download size={16} /> Download .ino
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowEspCode((v) => !v)}
+                >
+                  {showEspCode ? 'Hide Code' : 'Preview Code'}
+                </button>
+              </div>
+
+              {showEspCode && (
+                <pre className="esp-code" style={{ maxHeight: 280, overflowY: 'auto' }}>
+                  <code>{firmwareCode}</code>
+                </pre>
+              )}
+            </div>
           </Card>
         </>
       )}
