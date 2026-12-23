@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Home, Languages, PlusSquare, RefreshCw, ShoppingBag, Syringe, Thermometer } from 'lucide-react';
+import { BookOpen, Home, Languages, RefreshCw, ShieldCheck, ShoppingBag, Sprout } from 'lucide-react';
 import type { FarmData, Language } from './types';
 import { t } from './lib/i18n';
 import { loadAllData, seedStarterDataIfEmpty } from './lib/idb';
@@ -17,7 +17,6 @@ import { Entry } from './screens/Entry';
 import { Health } from './screens/Health';
 import { Sales } from './screens/Sales';
 import { Money } from './screens/Money';
-import { IoT } from './screens/IoT';
 
 const EMPTY_DATA: FarmData = {
   batches: [],
@@ -40,7 +39,7 @@ const EMPTY_DATA: FarmData = {
 
 export default function App() {
   const [lang, setLang] = useState<Language>(
-    () => (localStorage.getItem('gavran_lang') as Language) || 'hi'
+    () => (localStorage.getItem('gavran_lang_v2') as Language) || 'en'
   );
   const [tab, setTab] = useState('home');
   const [subTab, setSubTab] = useState<string | undefined>(undefined);
@@ -98,12 +97,13 @@ export default function App() {
   function navigate(nextTab: string, nextSub?: string) {
     setTab(nextTab);
     setSubTab(nextSub);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   function toggleLang() {
     const next: Language = lang === 'en' ? 'hi' : 'en';
     setLang(next);
-    localStorage.setItem('gavran_lang', next);
+    localStorage.setItem('gavran_lang_v2', next);
   }
 
   async function quickSync() {
@@ -154,7 +154,7 @@ export default function App() {
           </button>
           <button className="pill-btn" onClick={toggleLang}>
             <Languages size={14} />
-            {lang === 'en' ? 'हिं' : 'EN'}
+            {lang === 'en' ? 'हिंदी' : 'EN'}
           </button>
         </div>
       </header>
@@ -172,7 +172,18 @@ export default function App() {
             onRefresh={refresh}
           />
         )}
-        {tab === 'entry' && (
+        {tab === 'orders' && (
+          <Sales
+            lang={lang}
+            initialSub={subTab}
+            batches={data.batches}
+            parties={data.parties}
+            orders={data.orders}
+            ledgers={ledgers}
+            onRefresh={refresh}
+          />
+        )}
+        {tab === 'flock' && (
           <Entry
             lang={lang}
             initialSub={subTab}
@@ -197,17 +208,9 @@ export default function App() {
             healthEvents={data.health_events}
             inventory={data.inventory}
             visitorLogs={data.visitor_logs}
-            onRefresh={refresh}
-          />
-        )}
-        {tab === 'sales' && (
-          <Sales
-            lang={lang}
-            initialSub={subTab}
-            batches={data.batches}
-            parties={data.parties}
-            orders={data.orders}
-            ledgers={ledgers}
+            iotDevices={data.iot_devices}
+            iotReadings={data.iot_readings}
+            liveConnected={liveConnected}
             onRefresh={refresh}
           />
         )}
@@ -225,41 +228,28 @@ export default function App() {
             onRefresh={refresh}
           />
         )}
-        {tab === 'iot' && (
-          <IoT
-            lang={lang}
-            iotDevices={data.iot_devices}
-            iotReadings={data.iot_readings}
-            liveConnected={liveConnected}
-            onRefresh={refresh}
-          />
-        )}
       </main>
 
       <nav className="bottom-nav">
         <button className={`nav-btn ${tab === 'home' ? 'active' : ''}`} onClick={() => navigate('home')}>
-          <Home size={19} />
+          <Home size={20} />
           <span>{t('navHome', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'entry' ? 'active' : ''}`} onClick={() => navigate('entry')}>
-          <PlusSquare size={19} />
-          <span>{t('navEntry', lang)}</span>
+        <button className={`nav-btn ${tab === 'orders' ? 'active' : ''}`} onClick={() => navigate('orders')}>
+          <ShoppingBag size={20} />
+          <span>{t('navOrders', lang)}</span>
+        </button>
+        <button className={`nav-btn ${tab === 'flock' ? 'active' : ''}`} onClick={() => navigate('flock')}>
+          <Sprout size={20} />
+          <span>{t('navFlock', lang)}</span>
         </button>
         <button className={`nav-btn ${tab === 'health' ? 'active' : ''}`} onClick={() => navigate('health')}>
-          <Syringe size={19} />
+          <ShieldCheck size={20} />
           <span>{t('navHealth', lang)}</span>
         </button>
-        <button className={`nav-btn ${tab === 'sales' ? 'active' : ''}`} onClick={() => navigate('sales')}>
-          <ShoppingBag size={19} />
-          <span>{t('navSales', lang)}</span>
-        </button>
         <button className={`nav-btn ${tab === 'money' ? 'active' : ''}`} onClick={() => navigate('money')}>
-          <BookOpen size={19} />
+          <BookOpen size={20} />
           <span>{t('navMoney', lang)}</span>
-        </button>
-        <button className={`nav-btn ${tab === 'iot' ? 'active' : ''}`} onClick={() => navigate('iot')}>
-          <Thermometer size={19} />
-          <span>{t('navIot', lang)}</span>
         </button>
       </nav>
     </div>

@@ -164,14 +164,14 @@ export function Entry({
 
   async function handleSaveLog(e: React.FormEvent) {
     e.preventDefault();
-    if (!batchId) return;
+    const targetBatch = batchId || activeBatches[0]?.id || 'general';
     const deviceId = await getDeviceId();
     const now = new Date().toISOString();
     const usedFeed = Number(feedKg) || 0;
 
     await putRecord('daily_logs', {
       id: `log_${Date.now()}`,
-      batch_id: batchId,
+      batch_id: targetBatch,
       date,
       mortality: Number(mortality) || 0,
       mortality_cause: Number(mortality) > 0 ? mortCause : '',
@@ -479,7 +479,8 @@ export function Entry({
             <form onSubmit={handleSaveLog} className="form-grid">
               <div className="field">
                 <label>Batch / बैच</label>
-                <select value={batchId} onChange={(e) => setBatchId(e.target.value)} required>
+                <select value={batchId || 'general'} onChange={(e) => setBatchId(e.target.value)}>
+                  {activeBatches.length === 0 && <option value="general">General Farm</option>}
                   {activeBatches.map((b) => (
                     <option key={b.id} value={b.id}>{b.name}</option>
                   ))}

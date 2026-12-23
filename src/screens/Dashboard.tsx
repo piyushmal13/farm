@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
-  ClipboardList,
+  Coins,
   Egg,
   MessageCircle,
+  Package,
   Plus,
   ShieldCheck,
   ShoppingBag,
+  Skull,
+  Sprout,
   TrendingUp
 } from 'lucide-react';
 import type {
@@ -29,9 +32,10 @@ import {
   generateVaccineSchedule,
   todayISO
 } from '../lib/poultry';
-import { getDeviceId, putRecord } from '../lib/idb';
-import { Badge, Card, KpiBox } from '../ui';
+import { getDeviceId, loadDemoPreviewData, putRecord } from '../lib/idb';
+import { Badge, Card } from '../ui';
 import { CashflowBarChart } from '../components/Charts';
+import { QuickActionSheet, type QuickActionKind } from '../components/QuickActionSheet';
 
 export function Dashboard({
   lang,
@@ -52,38 +56,41 @@ export function Dashboard({
   onNavigate: (tab: string, sub?: string) => void;
   onRefresh: () => Promise<void>;
 }) {
+  const [quickKind, setQuickKind] = useState<QuickActionKind>(null);
   const [showNewBatch, setShowNewBatch] = useState(false);
   const [name, setName] = useState('');
   const [breed, setBreed] = useState('Pure Gavran / Desi');
   const [hatchDate, setHatchDate] = useState(todayISO());
-  const [initialChicks, setInitialChicks] = useState('200');
+  const [initialChicks, setInitialChicks] = useState('');
   const [shed, setShed] = useState('Shed 1');
-  const [chickCost, setChickCost] = useState('7000');
+  const [chickCost, setChickCost] = useState('');
 
   const today = todayISO();
   const activeMetrics = metricsList.filter((m) => m.batch.status === 'active');
   const totalAlive = activeMetrics.reduce((s, m) => s + m.aliveBirds, 0);
-  const totalInitial = activeMetrics.reduce((s, m) => s + m.batch.initial_chicks, 0);
   const totalMort = activeMetrics.reduce((s, m) => s + m.totalMortality, 0);
-  const overallMortPct = totalInitial > 0 ? (totalMort / totalInitial) * 100 : 0;
-  const totalProfit = metricsList.reduce((s, m) => s + m.netProfit, 0);
+
+  // Total Money Invested across whole farm (Chick costs + all Expense transactions + health costs)
+  const totalChickCost = data.batches.filter((b) => !b.deleted).reduce((s, b) => s + (Number(b.chick_cost) || 0), 0);
+  const totalExpenses = data.transactions
+    .filter((tx) => !tx.deleted && tx.type === 'expense')
+    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+  const totalHealthCost = data.health_events
+    .filter((h) => !h.deleted)
+    .reduce((s, h) => s + (Number(h.cost) || 0), 0);
+  const totalInvested = totalChickCost + totalExpenses + totalHealthCost;
+
+  const totalSales = data.transactions
+    .filter((tx) => !tx.deleted && tx.type === 'income')
+    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+  const netProfit = totalSales - totalInvested;
 
   const pendingOrders = data.orders.filter(
     (o) => !o.deleted && (o.status === 'pending' || o.status === 'packed' || o.status === 'out_for_delivery')
   );
   const hydroStats = computeHydroponicStats(data);
-  const series = computeDailySeries(data, 10);
-
-  const todayTxIn = data.transactions
-    .filter((tx) => !tx.deleted && tx.date === today && (tx.type === 'income' || tx.type === 'payment_in'))
-    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
-  const todayTxOut = data.transactions
-    .filter((tx) => !tx.deleted && tx.date === today && (tx.type === 'expense' || tx.type === 'payment_out'))
-    .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
-  const todayMort = data.daily_logs
-    .filter((l) => !l.deleted && l.date === today)
-    .reduce((s, l) => s + (Number(l.mortality) || 0), 0);
-  const todayVisitors = data.visitor_logs.filter((v) => !v.deleted && v.entry_time.startsWith(today)).length;
+  const series = computeDailySeries(data, 7);
+  const hasAnyData = data.batches.filter((b) => !b.deleted).length > 0 || data.transactions.filter((tx) => !tx.deleted).length > 0;
 
   async function handleCreateBatch(e: React.FormEvent) {
     e.preventDefault();
@@ -110,120 +117,164 @@ export function Dashboard({
       await putRecord('health_events', v);
     }
     setName('');
+    setInitialChicks('');
+    setChickCost('');
     setShowNewBatch(false);
+    await onRefresh();
+  }
+
+  async function handleLoadDemo() {
+    await loadDemoPreviewData();
     await onRefresh();
   }
 
   const dailySummaryText = [
     `*${t('appTitle', lang)} — ${today}*`,
-    `Alive Birds: ${totalAlive} (Mort today: ${todayMort}, Overall: ${overallMortPct.toFixed(1)}%)`,
-    `Eggs: Laid today ${eggSummary.todayLaid}, Stock ${eggSummary.eggStock} (${Math.floor(eggSummary.eggStock / 30)} trays + ${eggSummary.eggStock % 30})`,
-    `Cash+UPI+Bank: ${formatINR(balances.total)} | Udhar: ${formatINR(balances.totalReceivable)}`,
-    `Pending Orders: ${pendingOrders.length} | Hydro Trays Active: ${hydroStats.activeCount}`,
+    `Alive Birds: ${totalAlive} (Total Died: ${totalMort})`,
+    `Eggs Stock: ${eggSummary.eggStock} (Today +${eggSummary.todayLaid})`,
+    `Invested: ${formatINR(totalInvested)} | Sales: ${formatINR(totalSales)} | Net: ${formatINR(netProfit)}`,
+    `Udhar Pending: ${formatINR(balances.totalReceivable)} | Orders Due: ${pendingOrders.length}`,
     ...activeMetrics.map(
-      (m) => `• ${m.batch.name}: Day ${m.ageDays}, ${m.aliveBirds} birds, Wt ${m.latestWeightG}g, FCR ${m.fcr.toFixed(2)}`
+      (m) => `• ${m.batch.name}: Day ${m.ageDays}, ${m.aliveBirds} birds, Wt ${m.latestWeightG}g`
     )
   ].join('\n');
 
   return (
-    <div className="list-stack" style={{ gap: 13 }}>
-      <div className="quick-actions">
-        <button className="quick-tile" onClick={() => onNavigate('entry', 'flock')}>
-          <Egg size={18} color="#b45309" />
-          <span>{lang === 'hi' ? '+ अंडे' : '+ Eggs'}</span>
+    <div className="list-stack" style={{ gap: 14 }}>
+      {/* Big Worker-Friendly 6 Action Tiles */}
+      <div className="action-grid">
+        <button className="action-tile" onClick={() => setQuickKind('eggs')}>
+          <span className="action-tile-icon" style={{ background: '#FEF3C7', color: '#B45309' }}>
+            <Egg size={20} />
+          </span>
+          <span className="action-tile-label">{lang === 'hi' ? '+ अंडे लिखें' : 'Log Eggs'}</span>
         </button>
-        <button className="quick-tile" onClick={() => onNavigate('entry', 'flock')}>
-          <ClipboardList size={18} color="#14532d" />
-          <span>{lang === 'hi' ? '+ लॉग' : '+ Log'}</span>
+
+        <button className="action-tile" onClick={() => setQuickKind('dead')}>
+          <span className="action-tile-icon" style={{ background: '#FEE2E2', color: '#DC2626' }}>
+            <Skull size={20} />
+          </span>
+          <span className="action-tile-label">{lang === 'hi' ? 'मृत्यु लिखें' : 'Log Dead'}</span>
         </button>
-        <button className="quick-tile" onClick={() => onNavigate('sales', 'orders')}>
-          <ShoppingBag size={18} color="#0369a1" />
-          <span>{lang === 'hi' ? '+ ऑर्डर' : '+ Order'}</span>
+
+        <button className="action-tile" onClick={() => setQuickKind('feed_cost')}>
+          <span className="action-tile-icon" style={{ background: '#DCFCE7', color: '#15803D' }}>
+            <Coins size={20} />
+          </span>
+          <span className="action-tile-label">{lang === 'hi' ? 'दाना / पैसा लगा' : 'Feed & Cost'}</span>
         </button>
-        <button className="quick-tile" onClick={() => onNavigate('health', 'gate')}>
-          <ShieldCheck size={18} color="#b91c1c" />
-          <span>{lang === 'hi' ? '+ गेट' : '+ Visitor'}</span>
+
+        <button className="action-tile" onClick={() => setQuickKind('sell')}>
+          <span className="action-tile-icon" style={{ background: '#E0F2FE', color: '#0369A1' }}>
+            <ShoppingBag size={20} />
+          </span>
+          <span className="action-tile-label">{lang === 'hi' ? 'बिक्री / ऑर्डर' : 'Sell Birds/Eggs'}</span>
         </button>
-        <button className="quick-tile" onClick={() => onNavigate('entry', 'story')}>
-          <Camera size={18} color="#16a34a" />
-          <span>{lang === 'hi' ? '+ फोटो' : '+ Photo'}</span>
+
+        <button className="action-tile" onClick={() => onNavigate('flock', 'story')}>
+          <span className="action-tile-icon" style={{ background: '#DCFCE7', color: '#14532D' }}>
+            <Camera size={20} />
+          </span>
+          <span className="action-tile-label">{lang === 'hi' ? 'फोटो व गिनती' : 'Daily Photo'}</span>
+        </button>
+
+        <button className="action-tile" onClick={() => onNavigate('health', 'gate')}>
+          <span className="action-tile-icon" style={{ background: '#E9F0E6', color: '#102316' }}>
+            <ShieldCheck size={20} />
+          </span>
+          <span className="action-tile-label">{lang === 'hi' ? 'गेट व IoT' : 'Gate & IoT'}</span>
         </button>
       </div>
 
-      <div className="kpi-grid">
-        <KpiBox
-          label={t('aliveBirds', lang)}
-          value={String(totalAlive)}
-          sub={`Mort: ${overallMortPct.toFixed(1)}% (${totalMort})`}
-          tone="ok"
-        />
-        <KpiBox
-          label={t('eggStock', lang)}
-          value={String(eggSummary.eggStock)}
-          sub={`${Math.floor(eggSummary.eggStock / 30)} trays • Today +${eggSummary.todayLaid}`}
-          tone="warn"
-        />
-        <KpiBox
-          label={t('cashBank', lang)}
-          value={formatINR(balances.total)}
-          sub={`Udhar: ${formatINR(balances.totalReceivable)}`}
-        />
-        <KpiBox
-          label={t('netProfit', lang)}
-          value={formatINR(totalProfit)}
-          sub={`${pendingOrders.length} ${t('pendingOrders', lang)}`}
-          tone={totalProfit >= 0 ? 'ok' : 'danger'}
-        />
-      </div>
-
-      <Card
-        title={lang === 'hi' ? 'आज का बिज़नेस स्नैपशॉट (Auto Day Book)' : "Today's Automated Day Book"}
-        right={<Badge tone="info">{today}</Badge>}
-      >
-        <div className="kpi-grid">
-          <div>
-            <div className="kpi-label">{lang === 'hi' ? 'आज आया (Cash/Sale)' : 'Today Inflow'}</div>
-            <strong style={{ color: 'var(--primary)' }}>{formatINR(todayTxIn)}</strong>
-          </div>
-          <div>
-            <div className="kpi-label">{lang === 'hi' ? 'आज गया (Expense)' : 'Today Outflow'}</div>
-            <strong style={{ color: 'var(--danger)' }}>{formatINR(todayTxOut)}</strong>
-          </div>
-          <div>
-            <div className="kpi-label">{lang === 'hi' ? 'मृत्यु / गेट एंट्री' : 'Mort / Visitors'}</div>
-            <strong>{todayMort} birds • {todayVisitors} gate</strong>
-          </div>
-          <div>
-            <div className="kpi-label">{lang === 'hi' ? 'हाइड्रोपोनिक बचत' : 'Hydro Feed Saved'}</div>
-            <strong style={{ color: 'var(--primary)' }}>{formatINR(hydroStats.estimatedSavingsInr)}</strong>
-          </div>
+      {/* Hero Summary */}
+      <div className="hero-summary">
+        <div className="hero-stat">
+          <div className="hero-stat-label">{t('aliveBirds', lang)}</div>
+          <div className="hero-stat-value" style={{ color: 'var(--primary)' }}>{totalAlive}</div>
+          <div className="hero-stat-sub">Died: {totalMort} • {activeMetrics.length} batches</div>
         </div>
-      </Card>
-
-      <Card title={lang === 'hi' ? '10-दिन का आय-खर्च व अंडे ग्राफ' : '10-Day Cashflow & Egg Production'}>
-        <CashflowBarChart data={series} />
-      </Card>
-
-      <a href={buildWhatsAppUrl('', dailySummaryText)} target="_blank" rel="noreferrer" className="btn btn-whatsapp">
-        <MessageCircle size={18} />
-        {t('shareDailyWhatsApp', lang)}
-      </a>
-
-      <Card
-        title={
-          <>
-            <AlertTriangle size={18} color="var(--warn)" />
-            {t('guardrails', lang)}
-          </>
-        }
-        right={<Badge tone={alerts.length ? 'warn' : 'ok'}>{alerts.length}</Badge>}
-      >
-        {alerts.length === 0 ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--primary)', fontWeight: 700 }}>
-            <CheckCircle2 size={18} />
-            {t('allClear', lang)}
+        <div className="hero-stat">
+          <div className="hero-stat-label">{t('eggStock', lang)}</div>
+          <div className="hero-stat-value" style={{ color: 'var(--accent)' }}>{eggSummary.eggStock}</div>
+          <div className="hero-stat-sub">Today +{eggSummary.todayLaid} • {Math.floor(eggSummary.eggStock / 30)} trays</div>
+        </div>
+        <div className="hero-stat">
+          <div className="hero-stat-label">{t('invested', lang)} vs {t('salesEarned', lang)}</div>
+          <div className="hero-stat-value" style={{ color: netProfit >= 0 ? 'var(--primary)' : 'var(--danger)' }}>
+            {formatINR(netProfit)}
           </div>
-        ) : (
+          <div className="hero-stat-sub">In: {formatINR(totalSales)} • Out: {formatINR(totalInvested)}</div>
+        </div>
+      </div>
+
+      {/* Clean First-Time Onboarding Card when empty (Zero Fake Data!) */}
+      {!hasAnyData && (
+        <Card
+          title={lang === 'hi' ? 'अपना असली फार्म शुरू करें (कोई फेक डेटा नहीं)' : 'Start Your Real Farm (Zero Fake Data)'}
+        >
+          <p style={{ fontSize: '0.84rem', color: 'var(--muted)', margin: '0 0 12px 0' }}>
+            {lang === 'hi'
+              ? 'अपने पहले मुर्गी बैच की असली संख्या और लगा हुआ पैसा डालें। टीकाकरण शेड्यूल और मुनाफा अपने-आप बन जाएगा।'
+              : 'Add your first real flock batch below. Vaccination schedule, feed tracking, and P&L will calculate automatically.'}
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => setShowNewBatch(true)}>
+              <Plus size={16} /> Add First Flock Batch
+            </button>
+            <button className="btn btn-secondary" onClick={handleLoadDemo}>
+              Load Demo Preview
+            </button>
+          </div>
+        </Card>
+      )}
+
+      {/* New Batch Form */}
+      {showNewBatch && (
+        <Card title={lang === 'hi' ? 'नया बैच जोड़ें' : 'Add Flock / Batch'}>
+          <form onSubmit={handleCreateBatch} className="form-grid">
+            <div className="field form-full">
+              <label>Batch Name / बैच का नाम *</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Shed 1 Gavran Lot" required autoFocus />
+            </div>
+            <div className="field">
+              <label>Breed / नस्ल</label>
+              <input value={breed} onChange={(e) => setBreed(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Hatch / Start Date *</label>
+              <input type="date" value={hatchDate} onChange={(e) => setHatchDate(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>Chicks Count *</label>
+              <input type="number" min="1" value={initialChicks} onChange={(e) => setInitialChicks(e.target.value)} placeholder="e.g. 200" required />
+            </div>
+            <div className="field">
+              <label>Chicks Cost Invested (₹)</label>
+              <input type="number" min="0" value={chickCost} onChange={(e) => setChickCost(e.target.value)} placeholder="e.g. 7000" />
+            </div>
+            <div className="field form-full">
+              <label>Shed Name</label>
+              <input value={shed} onChange={(e) => setShed(e.target.value)} />
+            </div>
+            <div className="form-full" style={{ display: 'flex', gap: 8 }}>
+              <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>Save Batch + Auto Vaccines</button>
+              <button type="button" className="btn btn-secondary" onClick={() => setShowNewBatch(false)}>Cancel</button>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {/* Alerts only if any exist */}
+      {alerts.length > 0 && (
+        <Card
+          title={
+            <>
+              <AlertTriangle size={18} color="var(--accent)" />
+              {t('guardrails', lang)}
+            </>
+          }
+          right={<Badge tone="warn">{alerts.length}</Badge>}
+        >
           <div className="list-stack">
             {alerts.map((a) => (
               <div key={a.id} className={`alert-item alert-${a.severity}`}>
@@ -236,99 +287,105 @@ export function Dashboard({
                   </div>
                 </div>
                 {a.actionTab && (
-                  <button className="btn btn-secondary btn-sm" onClick={() => onNavigate(a.actionTab!)}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onNavigate(a.actionTab === 'entry' ? 'flock' : a.actionTab === 'sales' ? 'orders' : a.actionTab === 'iot' ? 'health' : a.actionTab!)}
+                  >
                     Open
                   </button>
                 )}
               </div>
             ))}
           </div>
-        )}
-      </Card>
+        </Card>
+      )}
 
-      <Card
-        title={
-          <>
-            <TrendingUp size={18} color="var(--primary)" />
-            {t('activeBatches', lang)}
-          </>
-        }
-        right={
-          <button className="btn btn-primary btn-sm" onClick={() => setShowNewBatch(!showNewBatch)}>
-            <Plus size={15} /> {t('newBatch', lang)}
-          </button>
-        }
-      >
-        {showNewBatch && (
-          <form onSubmit={handleCreateBatch} className="form-grid" style={{ marginBottom: 14, paddingBottom: 12, borderBottom: '1px solid var(--border)' }}>
-            <div className="field form-full">
-              <label>Batch Name / बैच का नाम</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Batch #2 Gavran" required />
-            </div>
-            <div className="field">
-              <label>Breed / नस्ल</label>
-              <input value={breed} onChange={(e) => setBreed(e.target.value)} />
-            </div>
-            <div className="field">
-              <label>Hatch Date / चूजे आने की तारीख</label>
-              <input type="date" value={hatchDate} onChange={(e) => setHatchDate(e.target.value)} required />
-            </div>
-            <div className="field">
-              <label>Chicks Count / चूजों की संख्या</label>
-              <input type="number" value={initialChicks} onChange={(e) => setInitialChicks(e.target.value)} required />
-            </div>
-            <div className="field">
-              <label>Shed / शेड</label>
-              <input value={shed} onChange={(e) => setShed(e.target.value)} />
-            </div>
-            <div className="field form-full">
-              <label>Chick Cost (₹) / चूजों की कुल कीमत</label>
-              <input type="number" value={chickCost} onChange={(e) => setChickCost(e.target.value)} />
-            </div>
-            <div className="form-full" style={{ display: 'flex', gap: 8 }}>
-              <button type="submit" className="btn btn-primary">Save Batch + Auto Vaccines</button>
-              <button type="button" className="btn btn-secondary" onClick={() => setShowNewBatch(false)}>Cancel</button>
-            </div>
-          </form>
-        )}
-
-        <div className="list-stack">
-          {metricsList.map((m) => (
-            <div key={m.batch.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <div style={{ fontWeight: 800, fontSize: '0.95rem' }}>{m.batch.name}</div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
-                    {m.batch.breed} • {m.batch.shed} • Day {m.ageDays} ({m.stage})
+      {/* Active Batches with Growth Progress Bar */}
+      {metricsList.length > 0 && (
+        <Card
+          title={
+            <>
+              <TrendingUp size={18} color="var(--primary)" />
+              {t('activeBatches', lang)}
+            </>
+          }
+          right={
+            <button className="btn btn-primary btn-sm" onClick={() => setShowNewBatch(!showNewBatch)}>
+              <Plus size={15} /> {t('newBatch', lang)}
+            </button>
+          }
+        >
+          <div className="list-stack">
+            {metricsList.map((m) => {
+              const cyclePct = Math.min(100, Math.round((m.ageDays / (m.batch.target_sale_days || 85)) * 100));
+              return (
+                <div key={m.batch.id} className="row-item" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '0.96rem' }}>{m.batch.name}</div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                        Day {m.ageDays} ({m.stage}) • {m.batch.shed} • {m.aliveBirds}/{m.batch.initial_chicks} alive
+                      </div>
+                    </div>
+                    <Badge tone={m.netProfit >= 0 ? 'ok' : 'warn'}>{formatINR(m.netProfit)}</Badge>
+                  </div>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${cyclePct}%` }} />
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', color: 'var(--muted)', marginTop: 4 }}>
+                    <span>Wt: {m.latestWeightG}g (target {m.targetWeightG}g)</span>
+                    <span>Feed: {m.totalFeedKg.toFixed(1)}kg • Invested: {formatINR(m.totalExpense)}</span>
                   </div>
                 </div>
-                <Badge tone={m.batch.status === 'active' ? 'ok' : 'info'}>{m.batch.status}</Badge>
-              </div>
-              <div className="kpi-grid" style={{ marginTop: 8 }}>
-                <div>
-                  <div className="kpi-label">Alive</div>
-                  <strong>{m.aliveBirds}</strong> / {m.batch.initial_chicks}
-                </div>
-                <div>
-                  <div className="kpi-label">Weight vs Target</div>
-                  <strong>{m.latestWeightG}g</strong> / {m.targetWeightG}g
-                </div>
-                <div>
-                  <div className="kpi-label">Feed / FCR</div>
-                  <strong>{m.totalFeedKg.toFixed(1)}kg</strong> ({m.fcr.toFixed(2)})
-                </div>
-                <div>
-                  <div className="kpi-label">Cost/Bird • P&amp;L</div>
-                  <strong>{formatINR(m.costPerBird)}</strong> •{' '}
-                  <span style={{ color: m.netProfit >= 0 ? 'var(--primary)' : 'var(--danger)' }}>
-                    {formatINR(m.netProfit)}
-                  </span>
-                </div>
-              </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      {/* 7-Day Visual Pulse & Hydroponics/Orders Summary */}
+      {hasAnyData && (
+        <>
+          <Card title={lang === 'hi' ? '7-दिन का बिज़नेस व अंडे ग्राफ' : '7-Day Income, Expense & Eggs'}>
+            <CashflowBarChart data={series} />
+          </Card>
+
+          <div className="kpi-grid">
+            <div className="kpi-box" onClick={() => onNavigate('orders', 'orders')} style={{ cursor: 'pointer' }}>
+              <div className="kpi-label"><Package size={13} style={{ verticalAlign: 'middle' }} /> Pending Orders</div>
+              <div className="kpi-value">{pendingOrders.length}</div>
+              <div className="kpi-sub">Udhar: {formatINR(balances.totalReceivable)}</div>
             </div>
-          ))}
+            <div className="kpi-box" onClick={() => onNavigate('flock', 'hydro')} style={{ cursor: 'pointer' }}>
+              <div className="kpi-label"><Sprout size={13} style={{ verticalAlign: 'middle' }} /> Hydroponic Trays</div>
+              <div className="kpi-value">{hydroStats.activeCount}</div>
+              <div className="kpi-sub">Saved: {formatINR(hydroStats.estimatedSavingsInr)}</div>
+            </div>
+          </div>
+
+          <a href={buildWhatsAppUrl('', dailySummaryText)} target="_blank" rel="noreferrer" className="btn btn-whatsapp">
+            <MessageCircle size={18} />
+            {t('shareDailyWhatsApp', lang)}
+          </a>
+        </>
+      )}
+
+      {alerts.length === 0 && hasAnyData && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--primary)', fontWeight: 700, fontSize: '0.84rem', padding: '0 4px' }}>
+          <CheckCircle2 size={16} />
+          {t('allClear', lang)}
         </div>
-      </Card>
+      )}
+
+      <QuickActionSheet
+        kind={quickKind}
+        lang={lang}
+        batches={data.batches}
+        parties={data.parties}
+        inventory={data.inventory}
+        onClose={() => setQuickKind(null)}
+        onSaved={onRefresh}
+      />
     </div>
   );
 }

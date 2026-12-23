@@ -1,52 +1,52 @@
 import type { Language } from '../types';
 
 const dict = {
-  appTitle: { en: 'Gavran Farm OS', hi: 'गावरान फार्म OS' },
-  subtitle: { en: 'Enterprise Desi Poultry • 100% Free Local-First', hi: 'एडवांस्ड देसी मुर्गी पालन • 100% फ्री' },
+  appTitle: { en: 'Gavran Farm', hi: 'गावरान फार्म' },
+  subtitle: { en: 'Desi Poultry, Eggs & Hydroponics', hi: 'देसी मुर्गी, अंडे व हाइड्रोपोनिक्स' },
+
   navHome: { en: 'Home', hi: 'होम' },
-  navEntry: { en: 'Daily & Hydro', hi: 'दैनिक व चारा' },
-  navHealth: { en: 'Health & Gate', hi: 'स्वास्थ्य व गेट' },
-  navSales: { en: 'Orders & CRM', hi: 'ऑर्डर व बिक्री' },
-  navMoney: { en: 'Trade Book', hi: 'लॉग बुक' },
-  navIot: { en: 'IoT & Sync', hi: 'IoT व सिंक' },
+  navOrders: { en: 'Orders', hi: 'ऑर्डर' },
+  navFlock: { en: 'Flock & Hydro', hi: 'बैच व चारा' },
+  navHealth: { en: 'Care & IoT', hi: 'स्वास्थ्य व IoT' },
+  navMoney: { en: 'Money & Sync', hi: 'हिसाब व सिंक' },
 
   aliveBirds: { en: 'Alive Birds', hi: 'जीवित मुर्गियाँ' },
   eggStock: { en: 'Egg Stock', hi: 'अंडे स्टॉक' },
-  mortality: { en: 'Mortality', hi: 'मृत्यु दर' },
+  invested: { en: 'Total Invested', hi: 'कुल लगा पैसा' },
+  salesEarned: { en: 'Total Sales', hi: 'कुल बिक्री' },
   netProfit: { en: 'Net Profit', hi: 'शुद्ध मुनाफा' },
   cashBank: { en: 'Cash + UPI + Bank', hi: 'नकद + UPI + बैंक' },
-  receivable: { en: 'Udhar Receivable', hi: 'लेना बाकी (उधार)' },
+  receivable: { en: 'Udhar Receivable', hi: 'उधार लेना बाकी' },
   pendingOrders: { en: 'Pending Orders', hi: 'बाकी ऑर्डर' },
-  guardrails: { en: 'Smart Farm Guardrails', hi: 'फार्म सुरक्षा अलर्ट' },
-  allClear: { en: 'All farm systems look healthy!', hi: 'सभी फार्म सिस्टम सामान्य हैं!' },
-  activeBatches: { en: 'Active Flocks / Batches', hi: 'सक्रिय बैच' },
-  newBatch: { en: '+ New Batch', hi: '+ नया बैच' },
+  guardrails: { en: 'Farm Alerts', hi: 'फार्म अलर्ट' },
+  allClear: { en: 'Everything looks healthy today.', hi: 'आज सब सामान्य है।' },
+  activeBatches: { en: 'Your Flocks / Batches', hi: 'आपके बैच' },
+  newBatch: { en: '+ Add Flock', hi: '+ नया बैच' },
   shareDailyWhatsApp: { en: 'Share Daily Report on WhatsApp', hi: 'WhatsApp पर दैनिक रिपोर्ट भेजें' },
 
-  dailyLogTitle: { en: 'Daily Flock & Mortality Cause Entry', hi: 'दैनिक बैच व मृत्यु कारण एंट्री' },
+  dailyLogTitle: { en: 'Daily Flock & Mortality Entry', hi: 'दैनिक बैच व मृत्यु एंट्री' },
   eggLedgerTitle: { en: 'Egg-by-Egg Count & Hatchery', hi: 'एक-एक अंडे का हिसाब व हैचरी' },
   hydroTitle: { en: 'Hydroponic 8-Day Fodder & Calls', hi: 'हाइड्रोपोनिक चारा व कॉल्स' },
-  mediaStoryTitle: { en: 'Photo/Video Story & Object Counter', hi: 'फोटो/वीडियो स्टोरी व गिनती' },
-  saveEntry: { en: 'Save Daily Log', hi: 'दैनिक लॉग सेव करें' },
+  mediaStoryTitle: { en: 'Daily Photos, Videos & Object Counter', hi: 'दैनिक फोटो, वीडियो व गिनती' },
+  saveEntry: { en: 'Save Daily Entry', hi: 'दैनिक लॉग सेव करें' },
 
-  triageTitle: { en: 'Disease Identifier & Mortality Analytics', hi: 'बीमारी पहचान व मृत्यु विश्लेषण' },
-  vaccinesTitle: { en: 'Vaccination Cold-Chain & Schedule', hi: 'टीकाकरण व लॉट शेड्यूल' },
-  visitorTitle: { en: 'Biosecurity Gate (Who Entered & Items)', hi: 'गेट रजिस्टर (कौन अंदर गया / क्या आया)' },
+  triageTitle: { en: 'Disease Identifier & Mortality Causes', hi: 'बीमारी पहचान व मृत्यु कारण' },
+  vaccinesTitle: { en: 'Vaccination Schedule', hi: 'टीकाकरण शेड्यूल' },
+  visitorTitle: { en: 'Biosecurity Gate Register', hi: 'गेट रजिस्टर (कौन अंदर गया)' },
   inventoryTitle: { en: 'Feed, Vaccine & Seed Stock', hi: 'दाना, दवा व बीज स्टॉक' },
 
-  orderBookTitle: { en: 'Hotel, Retail & Home Order Book', hi: 'होटल, दुकान व घरेलू ऑर्डर बुक' },
-  recordSale: { en: 'Direct Sale Dispatch', hi: 'तुरंत बिक्री दर्ज करें' },
-  partyKhata: { en: 'Buyer CRM & Udhar Khata', hi: 'खरीदार CRM व उधार खाता' },
+  orderBookTitle: { en: 'Hotel, Shop & Home Orders', hi: 'होटल, दुकान व घरेलू ऑर्डर' },
+  recordSale: { en: 'Direct Sale Entry', hi: 'तुरंत बिक्री दर्ज करें' },
+  partyKhata: { en: 'Buyers CRM & Udhar Khata', hi: 'ग्राहक व उधार खाता' },
   addParty: { en: '+ Add Buyer / Hotel', hi: '+ नया होटल / ग्राहक' },
 
-  tradeBook: { en: 'Complete Business Log Book', hi: 'संपूर्ण बिज़नेस लॉग बुक (रोज़नामचा)' },
-  addExpense: { en: 'Record Expense / Payment', hi: 'खर्च / भुगतान दर्ज करें' },
+  tradeBook: { en: 'Trade Book & Stock Reconciliation', hi: 'ट्रेड बुक व स्टॉक मिलान' },
+  addExpense: { en: 'Add Investment / Expense', hi: 'खर्च / निवेश दर्ज करें' },
 
-  iotMonitor: { en: 'Shed Automation, Cameras & Sensors', hi: 'फवारा, पानी, चारा, कैमरा व सेंसर' },
-  multiPhoneSync: { en: 'Real-Time Multi-Phone Sync (Android + iOS)', hi: 'लाइव मल्टी-फोन सिंक (Android + iOS)' },
-  syncNow: { en: 'Sync Phones Now', hi: 'अभी सिंक करें' },
-  exportBackup: { en: 'Full Backup (JSON)', hi: 'पूरा बैकअप (JSON)' },
-  importBackup: { en: 'Restore (JSON)', hi: 'रीस्टोर (JSON)' }
+  iotMonitor: { en: 'Shed Sensors, Relays & Live Cameras', hi: 'शेड सेंसर, ऑटो मशीनें व लाइव कैमरा' },
+  syncNow: { en: 'Sync Cloud Now', hi: 'क्लाउड सिंक करें' },
+  exportBackup: { en: 'Download Backup', hi: 'बैकअप डाउनलोड' },
+  importBackup: { en: 'Restore Backup', hi: 'बैकअप रीस्टोर' }
 } as const;
 
 export type DictKey = keyof typeof dict;
