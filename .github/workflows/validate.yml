@@ -18,8 +18,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+          run_install: false
+      - name: Configure Node.js cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
       - name: Install dependencies
-        run: npm install
+        run: pnpm install --frozen-lockfile
       - name: Type-check and build web application
-        run: npm run build
+        run: pnpm build
