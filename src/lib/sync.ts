@@ -73,26 +73,33 @@ export async function syncWithCloudOrServer(serverUrlOverride?: string): Promise
     for (const item of localData.media_items) {
       if (item.deleted) continue;
       const blobUrl = await getMediaBlob(item.id);
-      if (blobUrl && blobUrl.length < 3_500_000) {
-        await fetch(`${base}/api/media`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            id: item.id,
-            dataUrl: blobUrl,
-            mimeType: item.mime_type,
-            filename: item.filename
-          })
-        }).catch(() => {});
+      if (!blobUrl) continue;
+      if (blobUrl.length >= 3_500_000) {
+        throw new Error(`Media ${item.filename} is too large for direct sync; use the configured media storage workflow.`);
       }
+      const mediaRes = await fetch(`${base}/api/media`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          id: item.id,
+          dataUrl: blobUrl,
+          mimeType: item.mime_type,
+          filename: item.filename
+        })
+      });
+      if (!mediaRes.ok) throw new Error(`Media upload failed for ${item.filename}: HTTP ${mediaRes.status}`);
+      const mediaJson = await mediaRes.json().catch(() => null);
+      if (mediaJson && mediaJson.ok === false) throw new Error(mediaJson.error || `Media upload failed for ${item.filename}`);
     }
 
-    const lastSync = localStorage.getItem('gavran_last_sync_at') || '';
-    const pullRes = await fetch(`${base}/api/sync/pull?since=${encodeURIComponent(lastSync)}`, {
+    const pullRes = await fetch(`${base}/api/sync/pull`, {
       headers: cfg.farmPin ? { 'X-Farm-Key': cfg.farmPin } : undefined
     });
     if (!pullRes.ok) throw new Error(`Cloud pull HTTP ${pullRes.status}`);
     const pullJson = await pullRes.json();
+    if (pullJson?.ok !== true || !pullJson?.data || pullJson?.fullSnapshot !== true) {
+      throw new Error(pullJson?.error || 'Cloud returned an invalid or incomplete farm snapshot');
+    }
 
     const pulled = await mergeRemoteData(pullJson.data || {});
 
