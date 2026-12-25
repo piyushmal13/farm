@@ -3,6 +3,13 @@ name: Deploy Cloudflare Worker + D1 Cloud Backend
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: farm-cloud-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy-worker:
     runs-on: ubuntu-latest
@@ -11,20 +18,55 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
-      - name: Provision D1 & Deploy Worker
+      - name: Validate deployment secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FARM_SYNC_PIN: ${{ secrets.FARM_SYNC_PIN }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Missing CLOUDFLARE_API_TOKEN repository secret"; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::Missing CLOUDFLARE_ACCOUNT_ID repository secret"; exit 1; }
+          test -n "$FARM_SYNC_PIN" || { echo "::error::Missing FARM_SYNC_PIN repository secret"; exit 1; }
+          test "${#FARM_SYNC_PIN}" -ge 8 || { echo "::error::FARM_SYNC_PIN must contain at least 8 characters"; exit 1; }
+      - name: Install Wrangler
+        run: npm install --global wrangler@4
+      - name: Provision D1 database and apply schema
+        id: d1
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in GitHub Repo Secrets, then click Run workflow."
-            exit 0
-          fi
-          DB_ID=$(npx wrangler d1 list --json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); const m=d.find(x=>x.name==='gavran-farm-db'); if(m) console.log(m.uuid);")
+          set -euo pipefail
+          DB_ID="$(wrangler d1 list --json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const a=JSON.parse(s);const d=a.find(x=>x.name==='gavran-farm-db');if(d)process.stdout.write(d.uuid)})")"
           if [ -z "$DB_ID" ]; then
-            DB_ID=$(npx wrangler d1 create gavran-farm-db --json | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).uuid)")
+            wrangler d1 create gavran-farm-db --json > /tmp/d1-create.json
+            DB_ID="$(node -e "const d=require('/tmp/d1-create.json');process.stdout.write(d.uuid||d.result?.uuid||'')")"
           fi
+          test -n "$DB_ID" || { echo "::error::Unable to obtain the D1 database ID"; exit 1; }
           sed -i "s/REPLACE_WITH_D1_ID/$DB_ID/" wrangler.jsonc
-          npx wrangler d1 execute gavran-farm-db --remote --file=worker/schema.sql
-          npx wrangler deploy
+          wrangler d1 execute gavran-farm-db --remote --file=worker/schema.sql
+          echo "database_id=$DB_ID" >> "$GITHUB_OUTPUT"
+      - name: Set mandatory farm sync secret
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          FARM_SYNC_PIN: ${{ secrets.FARM_SYNC_PIN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$FARM_SYNC_PIN" | wrangler secret put FARM_SYNC_PIN
+      - name: Deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy
+      - name: Verify deployed API
+        env:
+          WORKER_URL: https://gavran-farm-api.${{ secrets.CLOUDFLARE_WORKERS_SUBDOMAIN }}.workers.dev
+        run: |
+          set -euo pipefail
+          if [ -z "${WORKER_URL##https://gavran-farm-api..workers.dev}" ]; then
+            echo "::error::Set CLOUDFLARE_WORKERS_SUBDOMAIN or replace WORKER_URL with the deployed workers.dev URL"
+            exit 1
+          fi
+          curl --fail --silent --show-error "$WORKER_URL/api/health" | tee /tmp/health.json
+          node -e "const h=require('/tmp/health.json');if(h.ok!==true)process.exit(1)"
