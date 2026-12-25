@@ -221,21 +221,30 @@ export default {
         if (publicMedia) return publicMedia;
       }
 
+      // Never expose a writable/readable farm database without an explicitly configured secret.
+      if (!env.FARM_SYNC_PIN || env.FARM_SYNC_PIN.trim().length < 8) {
+        return jsonResponse({ ok: false, error: 'Farm cloud is not configured: set a strong FARM_SYNC_PIN secret before using sync.' }, 503);
+      }
       const authorized = await verifyFarmPin(request, env.FARM_SYNC_PIN);
       if (!authorized) {
         return jsonResponse({ ok: false, error: 'Unauthorized: invalid X-Farm-Key PIN' }, 401);
       }
       if (url.pathname === '/api/sync/pull' && request.method === 'GET') {
-        const since = url.searchParams.get('since') || '';
+        // Pull a complete, bounded farm snapshot on every sync. The previous timestamp
+        // cursor compared client-generated updated_at values with server time; clock skew
+        // could permanently skip records from the other phone. The client merges by id/version.
         const data: Record<string, unknown[]> = {};
+        let totalRows = 0;
         for (const table of Object.keys(SYNC_TABLES)) {
-          const stmt = since
-            ? env.DB.prepare(`SELECT * FROM ${table} WHERE updated_at > ? ORDER BY updated_at ASC`).bind(since)
-            : env.DB.prepare(`SELECT * FROM ${table} ORDER BY updated_at ASC`);
-          const res = await stmt.all();
-          data[table] = res.results || [];
+          const res = await env.DB.prepare(`SELECT * FROM ${table} ORDER BY updated_at ASC`).all();
+          const rows = res.results || [];
+          totalRows += rows.length;
+          if (totalRows > 50000) {
+            return jsonResponse({ ok: false, error: 'Farm snapshot exceeds the safe sync limit; contact support before continuing.' }, 413);
+          }
+          data[table] = rows;
         }
-        return jsonResponse({ ok: true, serverTime: new Date().toISOString(), data });
+        return jsonResponse({ ok: true, serverTime: new Date().toISOString(), fullSnapshot: true, totalRows, data });
       }
 
       if (url.pathname === '/api/sync/push' && request.method === 'POST') {
