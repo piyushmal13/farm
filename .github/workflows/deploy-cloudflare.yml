@@ -64,9 +64,8 @@ jobs:
           WORKER_URL: https://gavran-farm-api.${{ secrets.CLOUDFLARE_WORKERS_SUBDOMAIN }}.workers.dev
         run: |
           set -euo pipefail
-          if [ -z "${WORKER_URL##https://gavran-farm-api..workers.dev}" ]; then
-            echo "::error::Set CLOUDFLARE_WORKERS_SUBDOMAIN or replace WORKER_URL with the deployed workers.dev URL"
-            exit 1
-          fi
+          case "$WORKER_URL" in
+            *"..workers.dev") echo "::error::Missing CLOUDFLARE_WORKERS_SUBDOMAIN repository secret"; exit 1 ;;
+          esac
           curl --fail --silent --show-error "$WORKER_URL/api/health" | tee /tmp/health.json
           node -e "const h=require('/tmp/health.json');if(h.ok!==true)process.exit(1)"
