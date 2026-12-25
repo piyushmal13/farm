@@ -252,3 +252,54 @@ export async function loadDemoPreviewData(): Promise<void> {
     });
   }
 }
+
+// All related rows commit together. Duplicate invoices abort the entire write.
+export type NewRow = { [K in TableName]: [K, FarmData[K][number]] }[TableName];
+export async function postEntries(rows: NewRow[], order?: FarmData['orders'][number],
+  feed?: { id: string; kg: number; device: string }) {
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const stores = new Set(rows.map(([table]) => table));
+      if (order) stores.add('orders');
+      if (feed) stores.add('inventory');
+      const tx = db.transaction([...stores], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(new Error('Entry not saved. Refresh and check for an existing record.'));
+      try {
+        for (const [table, row] of rows) tx.objectStore(table).add(row);
+        if (feed) {
+          const inventory = tx.objectStore('inventory');
+          const get = inventory.get(feed.id);
+          get.onsuccess = () => {
+            const item = get.result;
+            if (!item || item.deleted || item.category !== 'feed' || !/^kgs?$/i.test(item.unit.trim()) ||
+                !Number.isFinite(item.quantity) || !(feed.kg > 0 && feed.kg <= item.quantity)) {
+              tx.abort();
+              return;
+            }
+            inventory.put({ ...item, quantity: Number((item.quantity - feed.kg).toFixed(6)),
+              updated_at: new Date().toISOString(), device_id: feed.device });
+          };
+        }
+        if (order) {
+          const orders = tx.objectStore('orders');
+          const get = orders.get(order.id);
+          get.onsuccess = () => {
+            const current = get.result;
+            if (!current || current.deleted || current.updated_at !== order.updated_at || current.converted_tx_id) {
+              tx.abort();
+              return;
+            }
+            orders.put({ ...order, updated_at: new Date().toISOString() });
+          };
+        }
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    });
+  } finally {
+    db.close();
+  }
+}

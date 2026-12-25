@@ -220,7 +220,8 @@ export function exportRowsToCsv<T extends object>(rows: T[]): string {
   if (rows.length === 0) return '';
   const headers = Object.keys(rows[0]);
   const escape = (v: unknown) => {
-    const s = String(v ?? '').replace(/"/g, '""');
+    const raw = String(v ?? '');
+    const s = (typeof v === 'string' && /^\s*[=+@-]/.test(raw) ? "'" + raw : raw).replace(/"/g, '""');
     return /[",\n]/.test(s) ? `"${s}"` : s;
   };
   return [

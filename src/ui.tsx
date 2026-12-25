@@ -55,3 +55,23 @@ export function Badge({
 }) {
   return <span className={`badge badge-${tone}`}>{children}</span>;
 }
+
+// Keep the lock on the form across re-renders while IndexedDB is committing.
+export function submitOnce(save: (event: React.FormEvent<HTMLFormElement>) => Promise<void>) {
+  return async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    if (form.dataset.saving) return;
+    form.dataset.saving = 'true';
+    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      await save(event);
+    } catch (error) {
+      alert('Could not confirm save. Check the book before retrying. ' + (error instanceof Error ? error.message : ''));
+    } finally {
+      delete form.dataset.saving;
+      if (button) button.disabled = false;
+    }
+  };
+}

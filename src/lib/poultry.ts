@@ -15,7 +15,8 @@ import type {
 } from '../types';
 
 export function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
 export function addDaysISO(dateStr: string, days: number): string {
@@ -31,9 +32,32 @@ export function daysBetween(startDate: string, endDate = todayISO()): number {
   return Math.max(0, Math.floor((b - a) / 86400000));
 }
 
+export function roundMoney(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function validPayment(amount: number, paid: number, party: string) {
+  return Number.isSafeInteger(Math.round(amount * 100)) && amount > 0 &&
+    amount === roundMoney(amount) && paid >= 0 && paid <= amount &&
+    paid === roundMoney(paid) && (paid === amount || !!party);
+}
+
+export function birdSale(category: string) {
+  return ['Bird Sale (Live)', 'Bird Sale (Piece)', 'Order: live_gavran', 'Order: dressed_gavran', 'Order: kadaknath'].includes(category);
+}
+
+// Weight and headcount are independent. Keep the count in a fixed prefix
+// so existing SQLite, D1 and Sheets schemas preserve it during sync.
+export function soldBirds(tx: Transaction) {
+  if (tx.deleted || tx.type !== 'income' || !birdSale(tx.category)) return 0;
+  const count = tx.category === 'Bird Sale (Piece)' || /^(pcs?|pieces?|birds?)$/i.test(tx.unit)
+    ? Number(tx.quantity) : Number(/^\[birds=(\d+)\]/.exec(tx.description)?.[1]);
+  return Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
 export function formatINR(amount: number): string {
   const sign = amount < 0 ? '-' : '';
-  return `${sign}₹${Math.abs(Math.round(amount)).toLocaleString('en-IN')}`;
+  return `${sign}₹${Math.abs(roundMoney(amount)).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 }
 
 export const MORTALITY_CAUSES: { value: MortalityCause; en: string; hi: string }[] = [
@@ -227,7 +251,8 @@ export function computeBatchMetrics(
 
   const initialChicks = nonNegativeFinite(batch.initial_chicks);
   const totalMortality = batchLogs.reduce((s, l) => s + nonNegativeFinite(l.mortality), 0);
-  const aliveBirds = Math.max(0, initialChicks - totalMortality);
+  const sold = transactions.reduce((n, tx) => n + (tx.batch_id === batch.id ? soldBirds(tx) : 0), 0);
+  const aliveBirds = Math.max(0, initialChicks - totalMortality - sold);
   const mortalityPct = initialChicks > 0 ? Math.min(100, (totalMortality / initialChicks) * 100) : 0;
 
   const totalFeedKg = batchLogs.reduce((s, l) => s + nonNegativeFinite(l.feed_kg), 0);
@@ -255,7 +280,7 @@ export function computeBatchMetrics(
     .reduce((s, h) => s + nonNegativeFinite(h.cost), 0);
 
   const txExpense = batchTx
-    .filter((tx) => tx.type === 'expense')
+    .filter((tx) => tx.type === 'expense' && !linkedCost(tx))
     .reduce((s, tx) => s + nonNegativeFinite(tx.amount), 0);
 
   const chickCost = nonNegativeFinite(batch.chick_cost);
@@ -352,11 +377,53 @@ export function computeHydroponicStats(data: FarmData) {
   };
 }
 
+// Source costs already enter P&L via their batch or health event.
+export function linkedCost(tx: Transaction) {
+  return tx.id.startsWith('cost_batch_') || tx.id.startsWith('cost_health_');
+}
+
+export function unpostedCosts(data: FarmData) {
+  const posted = new Set(data.transactions.filter(t => !t.deleted).map(t => t.id));
+  return [
+    ...data.batches.filter(b => !b.deleted && b.chick_cost > 0).map(b => ({
+      id: 'cost_batch_' + b.id, amount: Number(b.chick_cost), batch: b.id,
+      label: 'Chicks • ' + b.name, category: 'Chicks Purchase'
+    })),
+    ...data.health_events.filter(h => !h.deleted && h.cost > 0).map(h => ({
+      id: 'cost_health_' + h.id, amount: Number(h.cost), batch: h.batch_id,
+      label: h.name + ' • ' + (h.done_date || h.scheduled_date), category: 'Medicine / Vaccine'
+    }))
+  ].filter(c => !posted.has(c.id));
+}
+
+export function openBills(transactions: Transaction[], ledger: PartyLedger) {
+  const rows = transactions.filter(t => !t.deleted && t.party_id === ledger.party.id);
+  const applied = new Map<string, number>();
+  for (const t of rows) {
+    if (t.type !== (ledger.balance > 0 ? 'payment_in' : 'payment_out')) continue;
+    const billId = /^\[bill=([^\]]+)\]/.exec(t.description)?.[1];
+    if (billId) applied.set(billId, (applied.get(billId) ?? 0) + Number(t.amount));
+    if (t.id === 'advance_' + t.order_id) applied.set(t.id, Number(t.amount));
+  }
+  return rows.filter(t => t.type === (ledger.balance > 0 ? 'income' : 'expense'))
+    .map(bill => ({
+      bill,
+      remaining: roundMoney(bill.amount - bill.paid_amount - (applied.get(bill.id) ?? 0) -
+        (bill.order_id ? applied.get('advance_' + bill.order_id) ?? 0 : 0))
+    })).filter(entry => entry.remaining > 0);
+}
+
+export function heldAdvances(transactions: Transaction[]) {
+  const billed = new Set(transactions.filter(t => !t.deleted && t.type === 'income' && t.order_id).map(t => t.order_id));
+  return transactions.filter(t => !t.deleted && t.type === 'payment_in' && t.id === 'advance_' + t.order_id && !billed.has(t.order_id));
+}
+
 export function computePartyLedgers(parties: Party[], transactions: Transaction[]): PartyLedger[] {
+  const reserved = new Set(heldAdvances(transactions));
   return parties
     .filter((p) => !p.deleted)
     .map((party) => {
-      const pTx = transactions.filter((tx) => tx.party_id === party.id && !tx.deleted);
+      const pTx = transactions.filter((tx) => tx.party_id === party.id && !tx.deleted && !reserved.has(tx));
       let balance = Number(party.opening_balance) || 0;
       let totalBilled = 0;
       let totalPaid = 0;
@@ -381,7 +448,7 @@ export function computePartyLedgers(parties: Party[], transactions: Transaction[
         }
       }
 
-      return { party, totalBilled, totalPaid, balance };
+      return { party, totalBilled: roundMoney(totalBilled), totalPaid: roundMoney(totalPaid), balance: roundMoney(balance) };
     });
 }
 
@@ -400,13 +467,14 @@ export function computeAccountBalances(transactions: Transaction[], ledgers: Par
 
     if (tx.account === 'cash') cash += delta;
     else if (tx.account === 'upi') upi += delta;
-    else bank += delta;
+    else if (tx.account === 'bank') bank += delta;
   }
 
   const totalReceivable = ledgers.filter((l) => l.balance > 0).reduce((s, l) => s + l.balance, 0);
   const totalPayable = ledgers.filter((l) => l.balance < 0).reduce((s, l) => s + Math.abs(l.balance), 0);
 
-  return { cash, upi, bank, total: cash + upi + bank, totalReceivable, totalPayable };
+  return { cash: roundMoney(cash), upi: roundMoney(upi), bank: roundMoney(bank),
+    total: roundMoney(cash + upi + bank), totalReceivable: roundMoney(totalReceivable), totalPayable: roundMoney(totalPayable) };
 }
 
 export function computeDailySeries(data: FarmData, days = 10): { date: string; income: number; expense: number; eggs: number; mortality: number }[] {
@@ -438,6 +506,51 @@ export function auditFarmMistakes(
 ): FarmAlert[] {
   const alerts: FarmAlert[] = [];
   const today = todayISO();
+
+  const flag = (id: string, titleEn: string, titleHi: string, detail: string, actionTab = 'money') =>
+    alerts.push({ id, titleEn, titleHi, detailEn: detail, detailHi: detail, severity: 'critical', actionTab });
+  const pendingCosts = unpostedCosts(data);
+  if (pendingCosts.length) flag('costs', 'Verify chick and health payments', 'चूज़े और स्वास्थ्य भुगतान जाँचें',
+    pendingCosts.length + ' • ' + formatINR(pendingCosts.reduce((s,c) => s+c.amount, 0)));
+  const attendance = new Set<string>();
+  for (const a of data.staff_attendance.filter(a => !a.deleted)) {
+    const key = a.date + ' ' + a.worker_name.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (attendance.has(key) || a.wage_amount < 0 || a.advance_paid < 0 || a.advance_paid > a.wage_amount ||
+        (!a.party_id && a.wage_amount !== a.advance_paid))
+      flag('attendance_' + a.id, 'Check attendance and wage balance', 'हाज़िरी और बकाया जाँचें', key);
+    attendance.add(key);
+  }
+  const live = data.transactions.filter(tx => !tx.deleted);
+  const parties = new Set(data.parties.filter(p => !p.deleted).map(p => p.id));
+  for (const tx of live) {
+    const detail = [tx.date, tx.category, tx.id].join(' • ');
+    if (!['income','expense','payment_in','payment_out'].includes(tx.type) ||
+        !validPayment(Number(tx.amount), Number(tx.paid_amount), tx.party_id) ||
+        (tx.party_id && !parties.has(tx.party_id)) ||
+        (tx.type?.startsWith('payment_') && (!tx.party_id || tx.amount !== tx.paid_amount)) ||
+        !['cash', 'bank', 'upi'].includes(tx.account))
+      flag('money_' + tx.id, 'Check payment or missing party', 'भुगतान या पार्टी जाँचें', detail);
+    if (tx.type === 'income' && birdSale(tx.category) &&
+        (!soldBirds(tx) || !metricsList.some(m => m.batch.id === tx.batch_id)))
+      flag('head_' + tx.id, 'Verify bird count and batch', 'पक्षी संख्या और बैच जाँचें', detail);
+  }
+  for (const m of metricsList) {
+    const removed = m.totalMortality + live.reduce((s,t) => s + (t.batch_id === m.batch.id ? soldBirds(t) : 0), 0);
+    if (removed > m.batch.initial_chicks)
+      flag('flock_' + m.batch.id, 'Deaths and sales exceed flock', 'मृत और बिके पक्षी अधिक हैं', m.batch.name + ' • ' + removed + ' / ' + m.batch.initial_chicks, 'flock');
+  }
+  const eggs = computeEggSummary(data);
+  const deficit = eggs.totalSold + eggs.totalCracked + eggs.totalHomeUse + eggs.totalIncubatorSet - eggs.totalLaid;
+  if (deficit > 0) flag('egg_deficit', 'Egg stock shortfall', 'अंडों की कमी', String(deficit), 'flock');
+  for (const o of data.orders.filter(o => !o.deleted)) {
+    const bills = live.filter(t => t.order_id === o.id && t.type === 'income');
+    const delivered = o.status === 'delivered';
+    if (delivered ? bills.length !== 1 || bills[0].id !== o.converted_tx_id ||
+        bills[0].amount !== o.total_amount || bills[0].party_id !== o.party_id : bills.length || o.converted_tx_id)
+      flag('invoice_' + o.id, 'Check order and invoice', 'ऑर्डर और बिल जाँचें', o.customer_name + ' • ' + o.id, 'orders');
+    if (!delivered && o.advance_paid > 0 && !live.some(t => t.id === 'advance_' + o.id && t.amount === o.advance_paid))
+      flag('advance_' + o.id, 'Verify unposted advance', 'अग्रिम भुगतान जाँचें', o.customer_name + ' • ' + formatINR(o.advance_paid), 'orders');
+  }
 
   // 1. Overdue or Today's Vaccines
   for (const h of data.health_events) {

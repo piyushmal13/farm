@@ -258,7 +258,7 @@ export default function App() {
             />
           )}
           {tab === 'orders' && (
-            <Sales
+            <Sales metrics={metricsList} eggStock={eggSummary.eggStock}
               lang={lang}
               initialSub={subTab}
               batches={data.batches}
@@ -270,7 +270,7 @@ export default function App() {
             />
           )}
           {tab === 'flock' && (
-            <Entry
+            <Entry metrics={metricsList}
               lang={lang}
               initialSub={subTab}
               batches={data.batches}

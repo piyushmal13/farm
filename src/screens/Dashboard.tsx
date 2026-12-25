@@ -45,6 +45,7 @@ import { computeBatchEconomics } from '../lib/economics';
 import { forecastBatchFinish } from '../lib/forecasting';
 import { downloadQrCrateLabelHtml } from '../lib/marketing';
 import { buildBatchShareUrl, buildCustomerTraceSummary, generateQrDataUrl } from '../lib/qr';
+import { linkedCost } from '../lib/poultry';
 import { getDeviceId, loadDemoPreviewData, putRecord } from '../lib/idb';
 import { Badge, Card } from '../ui';
 import { CashflowBarChart, GrowthCurveChart } from '../components/Charts';
@@ -125,7 +126,7 @@ export function Dashboard({
   // Total Money Invested across whole farm (Chick costs + all Expense transactions + health costs)
   const totalChickCost = data.batches.filter((b) => !b.deleted).reduce((s, b) => s + (Number(b.chick_cost) || 0), 0);
   const totalExpenses = data.transactions
-    .filter((tx) => !tx.deleted && tx.type === 'expense')
+    .filter((tx) => !tx.deleted && tx.type === 'expense' && !linkedCost(tx))
     .reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
   const totalHealthCost = data.health_events
     .filter((h) => !h.deleted)
@@ -309,8 +310,8 @@ export function Dashboard({
               <input type="number" min="1" value={initialChicks} onChange={(e) => setInitialChicks(e.target.value)} placeholder="e.g. 200" required />
             </div>
             <div className="field">
-              <label>Chicks Cost Invested (₹)</label>
-              <input type="number" min="0" value={chickCost} onChange={(e) => setChickCost(e.target.value)} placeholder="e.g. 7000" />
+              <label>Chicks Cost (₹) • record payment in Money</label>
+              <input type="number" step="0.01" min="0" value={chickCost} onChange={(e) => setChickCost(e.target.value)} placeholder="e.g. 7000" />
             </div>
             <div className="field form-full">
               <label>Shed Name</label>

@@ -7,6 +7,7 @@ export interface ModalField {
   type?: 'text' | 'number';
   defaultValue?: string;
   placeholder?: string;
+  options?: { value: string; label: string }[];
 }
 
 export interface ActionModalConfig {
@@ -32,6 +33,7 @@ export function ActionModal({
     }
     return init;
   });
+  const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -40,6 +42,8 @@ export function ActionModal({
     try {
       await config.onConfirm(values);
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save. Check the entry.');
     } finally {
       setBusy(false);
     }
@@ -61,16 +65,21 @@ export function ActionModal({
         </div>
 
         <form onSubmit={handleSubmit} className="list-stack">
+          {error && <div role="alert">{error}</div>}
           {(config.fields || []).map((f) => (
             <div key={f.key} className="field">
               <label>{f.label}</label>
-              <input
+              {f.options ? (
+                <select value={values[f.key]} onChange={e => setValues({ ...values, [f.key]: e.target.value })}>
+                  {f.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              ) : <input
                 type={f.type || 'text'}
                 step={f.type === 'number' ? 'any' : undefined}
                 value={values[f.key] ?? ''}
                 placeholder={f.placeholder}
                 onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
-              />
+              />}
             </div>
           ))}
 
