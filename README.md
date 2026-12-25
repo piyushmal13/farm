@@ -19,3 +19,8 @@ Choose any free-forever cloud layer:
 
 ## Installed Engineering & Design Guardrails
 - `DESIGN.md` follows Agriculture/Farm Tech color & typography tokens (`Outfit` + `DM Sans` + `Noto Sans Devanagari`), `44px+` touch targets, flat container hierarchy, zero decorative emojis, and in-app modals (zero native `alert`/`prompt`).
+
+
+## Cloud deployment and two-phone setup
+
+See [CLOUD_SETUP.md](CLOUD_SETUP.md) for required secrets, deployment, phone configuration, and current sync limitations. Cloud sync is not active until the Worker and D1 database are deployed and configured on both devices.
