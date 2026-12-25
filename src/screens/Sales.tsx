@@ -1,16 +1,20 @@
 import { useEffect, useState } from 'react';
 import { Check, CheckCircle, ClipboardCheck, Clock, Copy, Megaphone, MessageCircle, PhoneCall, ShoppingBag, Users } from 'lucide-react';
-import type { Batch, FarmOrder, Language, OrderStatus, Party, PartyLedger, PartyRole, Transaction } from '../types';
+import type { BatchMetrics, Batch, FarmOrder, Language, OrderStatus, Party, PartyLedger, PartyRole, Transaction } from '../types';
 import { t } from '../lib/i18n';
-import { buildSmsUrl, buildWhatsAppUrl, copyTextToClipboard, formatINR, todayISO } from '../lib/poultry';
+import { openBills, roundMoney, validPayment, birdSale, buildSmsUrl, buildWhatsAppUrl, copyTextToClipboard, formatINR, todayISO } from '../lib/poultry';
 import { computeCreditAging } from '../lib/economics';
 import { MARKETING_TEMPLATES } from '../lib/marketing';
 import { buildBatchShareUrl } from '../lib/qr';
-import { getDeviceId, putRecord } from '../lib/idb';
-import { Badge, Card } from '../ui';
+import { postEntries, type NewRow, getDeviceId, putRecord } from '../lib/idb';
+import { Badge, Card, submitOnce } from '../ui';
 import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 
+const accounts = ['cash', 'upi', 'bank'].map(value => ({ value, label: value.toUpperCase() }));
+const method = { key: 'account', label: 'Payment account', defaultValue: 'cash', options: accounts };
+
 export function Sales({
+  metrics, eggStock,
   lang,
   initialSub,
   batches,
@@ -20,6 +24,8 @@ export function Sales({
   transactions,
   onRefresh
 }: {
+  metrics: BatchMetrics[];
+  eggStock: number;
   lang: Language;
   initialSub?: string;
   batches: Batch[];
@@ -39,7 +45,13 @@ export function Sales({
     }
   }, [initialSub]);
 
-  const activeBatches = batches.filter((b) => !b.deleted);
+  const activeBatches = batches.filter(b => !b.deleted && b.status === 'active');
+  const [heads, setHeads] = useState('');
+  const [advanceAccount, setAdvanceAccount] = useState<Transaction['account']>('cash');
+  function enoughBirds(id: string, count: number) {
+    return Number.isSafeInteger(count) && count > 0 &&
+      count <= (metrics.find(m => m.batch.id === id && m.batch.status === 'active')?.aliveBirds ?? 0);
+  }
   const activeParties = parties.filter((p) => !p.deleted);
 
   // Order Book state
@@ -59,7 +71,7 @@ export function Sales({
   // Quick Direct Sale state
   const [date, setDate] = useState(todayISO());
   const [batchId, setBatchId] = useState(activeBatches[0]?.id || '');
-  const [partyId, setPartyId] = useState(activeParties[0]?.id || '');
+  const [partyId, setPartyId] = useState('');
   const [category, setCategory] = useState('Bird Sale (Live)');
   const [qty, setQty] = useState('25');
   const [unit, setUnit] = useState('kg');
@@ -83,6 +95,7 @@ export function Sales({
 
   function handleSelectOrderParty(id: string) {
     setOrderPartyId(id);
+    if (!id) { setCustName(''); setCustPhone(''); }
     const p = activeParties.find((x) => x.id === id);
     if (p) {
       setCustName(p.name);
@@ -97,12 +110,17 @@ export function Sales({
     if (!custName.trim()) return;
     const deviceId = await getDeviceId();
     const now = new Date().toISOString();
-    const total = (Number(orderQty) || 0) * (Number(orderRate) || 0);
+    const total = orderTotal;
+    const advance = Number(advancePaid);
+    if (!(Number(orderQty) > 0 && Number(orderRate) > 0) || !validPayment(total, advance, 'order') ||
+        (orderUnit === 'pcs' && !Number.isSafeInteger(Number(orderQty))))
+      return alert('Check quantity, rate and advance. Pieces must be whole and advance cannot exceed the bill.');
+    const rows: NewRow[] = [];
 
     // If new hotel/home buyer not in CRM yet, auto-save into CRM too!
     let finalPartyId = orderPartyId;
-    if (!finalPartyId && custPhone.trim()) {
-      const existing = activeParties.find((p) => p.phone === custPhone.trim());
+    if (!finalPartyId) {
+      const existing = activeParties.find((p) => custPhone.trim() && p.phone === custPhone.trim() && p.name === custName.trim());
       if (existing) {
         finalPartyId = existing.id;
       } else {
@@ -124,13 +142,14 @@ export function Sales({
           device_id: deviceId,
           deleted: 0
         };
-        await putRecord('parties', newParty);
+        rows.push(['parties', newParty]);
         finalPartyId = newParty.id;
       }
     }
 
-    await putRecord('orders', {
-      id: `ord_${Date.now()}`,
+    const orderId = `ord_${deviceId}_${Date.now()}`;
+    rows.push(['orders', {
+      id: orderId,
       order_date: todayISO(),
       delivery_date: deliveryDate,
       delivery_slot: deliverySlot,
@@ -150,7 +169,15 @@ export function Sales({
       updated_at: now,
       device_id: deviceId,
       deleted: 0
-    });
+    }]);
+    if (advance > 0) rows.push(['transactions', {
+      id: 'advance_' + orderId, order_id: orderId, date: todayISO(), type: 'payment_in',
+      category: 'Order advance', party_id: finalPartyId, batch_id: '', account: advanceAccount,
+      amount: advance, paid_amount: advance, quantity: 0, rate: 0, unit: '',
+      description: 'Advance • ' + custName.trim() + ' • ' + orderItem,
+      updated_at: now, device_id: deviceId, deleted: 0
+    }]);
+    await postEntries(rows);
 
     setCustName('');
     setCustPhone('');
@@ -162,48 +189,81 @@ export function Sales({
 
   async function updateOrderStatus(ord: FarmOrder, nextStatus: OrderStatus) {
     if (nextStatus === 'delivered' && !ord.converted_tx_id) {
+      const bird = birdSale('Order: ' + ord.item_type);
+      const pieces = /^(pcs?|pieces?|birds?)$/i.test(ord.unit);
+      const deposit = transactions.find(t => !t.deleted && t.id === 'advance_' + ord.id);
+      if (transactions.some(t => !t.deleted && t.order_id === ord.id && t.type === 'income'))
+        return alert('An invoice already exists. Review the Trade Book.');
       setModalConfig({
         title: `Deliver & Bill: ${ord.customer_name}`,
         subtitle: `Total Bill: ${formatINR(ord.total_amount)} (Advance: ${formatINR(ord.advance_paid)})`,
         confirmLabel: 'Confirm Delivery & Bill',
         fields: [
+          method,
+          ...(!deposit && ord.advance_paid > 0 ? [{ ...method, key: 'legacy', label: 'Confirm original advance account', defaultValue: '',
+            options: [{ value: '', label: 'Select original account' }, ...accounts] }] : []),
+          { key: 'batch', label: 'Source batch', defaultValue: '', options: [
+            { value: '', label: bird ? 'Select batch' : 'General' },
+            ...activeBatches.map(b => ({ value: b.id, label: b.name }))
+          ] },
+          ...(bird && !pieces ? [{ key: 'heads', label: 'Birds sold (headcount)', type: 'number' as const }] : []),
+          { key: 'reference', label: 'Payment reference / handled by' },
           {
             key: 'paid',
-            label: 'Cash/UPI Received on Delivery (₹)',
+            label: 'Received on delivery (₹)',
             type: 'number',
-            defaultValue: String(Math.max(0, ord.total_amount - ord.advance_paid))
+            defaultValue: String(roundMoney(Math.max(0, ord.total_amount - ord.advance_paid)))
           }
         ],
         onConfirm: async (vals) => {
           const deviceId = await getDeviceId();
           const now = new Date().toISOString();
-          const paid = (Number(vals.paid) || 0) + (Number(ord.advance_paid) || 0);
-          const txId = `tx_ord_${Date.now()}`;
-          await putRecord('transactions', {
+          const count = pieces ? Number(ord.qty) : Number(vals.heads);
+          if (bird && !enoughBirds(vals.batch, count)) throw Error('Select a batch with enough birds and enter a whole count.');
+          if (ord.item_type === 'desi_eggs' && (!Number.isSafeInteger(ord.qty) || ord.qty <= 0 || ord.qty > eggStock))
+            throw Error('Check egg quantity and stock.');
+          const receipt = Number(vals.paid);
+          const advance = Number(ord.advance_paid);
+          if (!vals.paid || receipt < 0 || receipt !== roundMoney(receipt) ||
+              !validPayment(ord.total_amount, roundMoney(receipt + advance), ord.party_id) ||
+              (deposit && (deposit.amount !== advance || deposit.party_id !== ord.party_id)))
+            throw Error('Check advance, buyer and amount received. Credit requires a saved buyer.');
+          // Legacy orders did not record a separate advance.
+          if (advance < 0 || advance !== roundMoney(advance) || (!deposit && advance > 0 && !vals.legacy))
+            throw Error('Verify the original advance amount and account.');
+          const paid = receipt;
+          const txId = 'tx_ord_' + ord.id;
+          const rows: NewRow[] = [['transactions', {
             id: txId,
             date: todayISO(),
             type: 'income',
             category: `Order: ${ord.item_type}`,
-            batch_id: activeBatches[0]?.id || '',
+            batch_id: vals.batch,
             party_id: ord.party_id,
             order_id: ord.id,
-            account: 'cash',
+            account: vals.account as Transaction['account'],
             amount: ord.total_amount,
             paid_amount: paid,
             quantity: ord.qty,
             unit: ord.unit,
             rate: ord.rate,
-            description: `Order #${ord.id.slice(-4)} (${ord.customer_name})`,
+            description: (bird ? `[birds=${count}] ` : '') + `Order #${ord.id.slice(-4)} (${ord.customer_name}) ${vals.reference}`,
             updated_at: now,
             device_id: deviceId,
             deleted: 0
-          });
+          }]];
+          if (!deposit && advance > 0) rows.push(['transactions', {
+            id: 'advance_' + ord.id, order_id: ord.id, date: ord.order_date, type: 'payment_in',
+            category: 'Order advance', party_id: ord.party_id, batch_id: '', account: vals.legacy as Transaction['account'],
+            amount: advance, paid_amount: advance, quantity: 0, rate: 0, unit: '',
+            description: 'Prior advance • ' + ord.customer_name, updated_at: now, device_id: deviceId, deleted: 0
+          }]);
           if (ord.item_type === 'desi_eggs') {
-            await putRecord('egg_logs', {
-              id: `egg_ord_${Date.now()}`,
+            rows.push(['egg_logs', {
+              id: 'egg_ord_' + ord.id,
               date: todayISO(),
-              batch_id: activeBatches[0]?.id || '',
-              shed: 'Shed 1',
+              batch_id: vals.batch,
+              shed: activeBatches.find(b => b.id === vals.batch)?.shed || '',
               laid_count: 0,
               cracked_count: 0,
               sold_count: Math.round(ord.qty),
@@ -213,13 +273,12 @@ export function Sales({
               updated_at: now,
               device_id: deviceId,
               deleted: 0
-            });
+            }]);
           }
-          await putRecord('orders', {
+          await postEntries(rows, {
             ...ord,
             status: 'delivered',
             converted_tx_id: txId,
-            updated_at: now,
             device_id: deviceId
           });
           await onRefresh();
@@ -229,25 +288,30 @@ export function Sales({
     }
 
     const deviceId = await getDeviceId();
-    await putRecord('orders', {
+    await postEntries([], {
       ...ord,
       status: nextStatus,
-      updated_at: new Date().toISOString(),
       device_id: deviceId
     });
     await onRefresh();
   }
 
-  const totalAmount = (Number(qty) || 0) * (Number(rate) || 0);
+  const totalAmount = roundMoney(Number(qty) * Number(rate));
 
   async function handleRecordSale(e: React.FormEvent) {
     e.preventDefault();
-    if (totalAmount <= 0) return;
+    const bird = birdSale(category);
+    const count = unit === 'pcs' ? Number(qty) : Number(heads);
+    if (bird && !enoughBirds(batchId, count)) return alert('Select a batch with enough birds and enter a whole count.');
+    if (category.includes('Egg') && (!Number.isSafeInteger(count) || count > eggStock))
+      return alert('Check egg count. Available: ' + eggStock);
     const deviceId = await getDeviceId();
     const paid = paidAmount === '' ? totalAmount : Number(paidAmount) || 0;
+    if (!date || Number(qty) <= 0 || Number(rate) <= 0 || !validPayment(totalAmount, paid, partyId))
+      return alert('Check date, quantity and payment. Select a buyer for credit.');
     const now = new Date().toISOString();
-    await putRecord('transactions', {
-      id: `tx_${Date.now()}`,
+    const rows: NewRow[] = [['transactions', {
+      id: `tx_${deviceId}_${Date.now()}`,
       date,
       type: 'income',
       category,
@@ -260,17 +324,17 @@ export function Sales({
       quantity: Number(qty) || 0,
       unit,
       rate: Number(rate) || 0,
-      description: `${category}: ${qty} ${unit} @ ₹${rate}`,
+      description: (bird ? `[birds=${count}] ` : '') + `${category}: ${qty} ${unit} @ ₹${rate}`,
       updated_at: now,
       device_id: deviceId,
       deleted: 0
-    });
+    }]];
     if (category.includes('Egg')) {
-      await putRecord('egg_logs', {
+      rows.push(['egg_logs', {
         id: `egg_sale_${Date.now()}`,
         date,
         batch_id: batchId,
-        shed: 'Shed 1',
+        shed: activeBatches.find(b => b.id === batchId)?.shed || '',
         laid_count: 0,
         cracked_count: 0,
         sold_count: Math.round(Number(qty) || 0),
@@ -280,8 +344,10 @@ export function Sales({
         updated_at: now,
         device_id: deviceId,
         deleted: 0
-      });
+      }]);
     }
+    await postEntries(rows);
+    setHeads('');
     setPaidAmount('');
     await onRefresh();
   }
@@ -320,47 +386,57 @@ export function Sales({
   }
 
   function settlePayment(ledger: PartyLedger) {
+    const bills = openBills(transactions, ledger);
     setModalConfig({
       title: `Khata Settlement: ${ledger.party.name}`,
       subtitle: `Current pending: ${formatINR(Math.abs(ledger.balance))} (${ledger.balance > 0 ? 'Receivable' : 'Payable'})`,
       confirmLabel: 'Save Settlement',
       fields: [
+        method,
+        { key: 'bill', label: 'Apply to bill (excludes unallocated payments)', defaultValue: '', options: [
+          { value: '', label: 'General party balance' },
+          ...bills.map(({bill, remaining}) => ({ value: bill.id, label: [bill.date, bill.category, bill.id.slice(-6), formatINR(remaining)].join(' • ') }))
+        ] },
+        { key: 'reference', label: 'Purpose / handled by' },
         {
           key: 'amt',
           label: `${ledger.balance > 0 ? 'Received from' : 'Paid to'} party (₹)`,
           type: 'number',
-          defaultValue: String(Math.abs(Math.round(ledger.balance)))
+          defaultValue: String(Math.abs(ledger.balance))
         }
       ],
       onConfirm: async (vals) => {
         const amt = Number(vals.amt) || 0;
-        if (amt <= 0) return;
+        const entry = bills.find(b => b.bill.id === vals.bill);
+        if (vals.bill && (!entry || amt > entry.remaining)) throw Error('Amount exceeds the selected bill.');
+        if (!validPayment(Math.abs(ledger.balance), amt, ledger.party.id) || amt <= 0)
+          throw Error('Enter a positive amount within the outstanding balance.');
         const deviceId = await getDeviceId();
-        await putRecord('transactions', {
-          id: `tx_${Date.now()}`,
+        await postEntries([['transactions', {
+          id: `tx_${deviceId}_${Date.now()}`,
           date: todayISO(),
           type: ledger.balance > 0 ? 'payment_in' : 'payment_out',
           category: 'Khata Settlement',
-          batch_id: '',
+          batch_id: entry?.bill.batch_id || '',
           party_id: ledger.party.id,
-          order_id: '',
-          account: 'cash',
+          order_id: entry?.bill.order_id || '',
+          account: vals.account as Transaction['account'],
           amount: amt,
           paid_amount: amt,
           quantity: 0,
           unit: '',
           rate: 0,
-          description: `Khata settlement: ${ledger.party.name}`,
+          description: (entry ? `[bill=${entry.bill.id}] ` : '') + `Khata settlement: ${ledger.party.name} • ${vals.reference}`,
           updated_at: new Date().toISOString(),
           device_id: deviceId,
           deleted: 0
-        });
+        }]]);
         await onRefresh();
       }
     });
   }
 
-  const orderTotal = (Number(orderQty) || 0) * (Number(orderRate) || 0);
+  const orderTotal = roundMoney(Number(orderQty) * Number(orderRate));
   const sortedOrders = orders
     .filter((o) => !o.deleted)
     .sort((a, b) => {
@@ -400,7 +476,7 @@ export function Sales({
           }
           right={<Badge tone="ok">{formatINR(orderTotal)}</Badge>}
         >
-          <form onSubmit={handleCreateOrder} className="form-grid" style={{ marginBottom: 14 }}>
+          <form onSubmit={submitOnce(handleCreateOrder)} className="form-grid" style={{ marginBottom: 14 }}>
             <div className="field form-full">
               <label>Saved Hotel / Buyer (or type new below)</label>
               <select value={orderPartyId} onChange={(e) => handleSelectOrderParty(e.target.value)}>
@@ -410,8 +486,8 @@ export function Sales({
                 ))}
               </select>
             </div>
-            <div className="field"><label>Hotel / Customer Name *</label><input value={custName} onChange={(e) => setCustName(e.target.value)} required placeholder="e.g. Sai Hotel / Sharma Ji" /></div>
-            <div className="field"><label>Mobile / WhatsApp (Auto-saves to CRM)</label><input value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="10-digit mobile" /></div>
+            <div className="field"><label>Hotel / Customer Name *</label><input readOnly={!!orderPartyId} value={custName} onChange={(e) => setCustName(e.target.value)} required placeholder="e.g. Sai Hotel / Sharma Ji" /></div>
+            <div className="field"><label>Mobile / WhatsApp (Auto-saves to CRM)</label><input readOnly={!!orderPartyId} value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="10-digit mobile" /></div>
             <div className="field"><label>Customer Type</label>
               <select value={custType} onChange={(e) => setCustType(e.target.value as FarmOrder['customer_type'])}>
                 <option value="hotel">Hotel / Restaurant / Dhaba</option>
@@ -421,7 +497,10 @@ export function Sales({
               </select>
             </div>
             <div className="field"><label>Product</label>
-              <select value={orderItem} onChange={(e) => setOrderItem(e.target.value as FarmOrder['item_type'])}>
+              <select value={orderItem} onChange={(e) => {
+                setOrderItem(e.target.value as FarmOrder['item_type']);
+                setOrderUnit(e.target.value === 'desi_eggs' ? 'pcs' : e.target.value === 'manure' ? 'bag' : 'kg');
+              }}>
                 <option value="live_gavran">Live Desi Gavran (kg)</option>
                 <option value="dressed_gavran">Cleaned / Dressed Gavran (kg)</option>
                 <option value="desi_eggs">Desi Eggs (pcs)</option>
@@ -432,16 +511,19 @@ export function Sales({
             </div>
             <div className="field"><label>Qty &amp; Unit</label>
               <div style={{ display: 'flex', gap: 6 }}>
-                <input type="number" step="0.5" value={orderQty} onChange={(e) => setOrderQty(e.target.value)} />
-                <input value={orderUnit} onChange={(e) => setOrderUnit(e.target.value)} style={{ width: 65 }} />
+                <input type="number" step="0.01" value={orderQty} onChange={(e) => setOrderQty(e.target.value)} />
+                <input readOnly={orderItem !== "kadaknath"} value={orderUnit} onChange={(e) => setOrderUnit(e.target.value)} style={{ width: 65 }} />
               </div>
             </div>
             <div className="field"><label>Rate (₹) &amp; Advance (₹)</label>
               <div style={{ display: 'flex', gap: 6 }}>
-                <input type="number" value={orderRate} onChange={(e) => setOrderRate(e.target.value)} placeholder="Rate" />
-                <input type="number" value={advancePaid} onChange={(e) => setAdvancePaid(e.target.value)} placeholder="Adv" />
+                <input type="number" step="0.01" value={orderRate} onChange={(e) => setOrderRate(e.target.value)} placeholder="Rate" />
+                <input type="number" step="0.01" value={advancePaid} onChange={(e) => setAdvancePaid(e.target.value)} placeholder="Adv" />
               </div>
             </div>
+            <div className="field"><label>Advance account</label><select value={advanceAccount} onChange={e => setAdvanceAccount(e.target.value as Transaction['account'])}>
+              {accounts.map(a => <option key={a.value} value={a.value}>{a.label}</option>)}
+            </select></div>
             <div className="field"><label>Delivery Date</label><input type="date" value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></div>
             <div className="field"><label>Slot / Notes</label><input value={deliverySlot} onChange={(e) => setDeliverySlot(e.target.value)} /></div>
             <div className="form-full">
@@ -505,9 +587,12 @@ export function Sales({
           }
           right={<Badge tone="ok">{formatINR(totalAmount)}</Badge>}
         >
-          <form onSubmit={handleRecordSale} className="form-grid">
+          <form onSubmit={submitOnce(handleRecordSale)} className="form-grid">
             <div className="field"><label>Item</label>
-              <select value={category} onChange={(e) => setCategory(e.target.value)}>
+              <select value={category} onChange={(e) => {
+                setCategory(e.target.value);
+                setUnit(/Egg|Piece/.test(e.target.value) ? 'pcs' : e.target.value.includes('Khad') ? 'bag' : 'kg');
+              }}>
                 <option value="Bird Sale (Live)">Desi Birds (Live kg)</option>
                 <option value="Bird Sale (Piece)">Desi Birds (Per Piece)</option>
                 <option value="Desi Egg Sale">Desi Eggs (pcs)</option>
@@ -531,11 +616,13 @@ export function Sales({
             <div className="field"><label>Qty &amp; Unit</label>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input type="number" step="0.1" value={qty} onChange={(e) => setQty(e.target.value)} />
-                <input value={unit} onChange={(e) => setUnit(e.target.value)} style={{ width: 68 }} />
+                <input readOnly value={unit} onChange={(e) => setUnit(e.target.value)} style={{ width: 68 }} />
               </div>
             </div>
-            <div className="field"><label>Rate (₹)</label><input type="number" step="0.5" value={rate} onChange={(e) => setRate(e.target.value)} /></div>
-            <div className="field"><label>Received Now (₹)</label><input type="number" value={paidAmount} onChange={(e) => setPaidAmount(e.target.value)} placeholder={`Full: ${totalAmount}`} /></div>
+            <div className="field"><label>Rate (₹)</label><input type="number" step="0.01" value={rate} onChange={(e) => setRate(e.target.value)} /></div>
+            {category === 'Bird Sale (Live)' && <div className="field"><label>Birds sold (headcount)</label>
+              <input required type="number" min="1" value={heads} onChange={e => setHeads(e.target.value)} /></div>}
+            <div className="field"><label>Received Now (₹)</label><input type="number" step="0.01" value={paidAmount} onChange={(e) => setPaidAmount(e.target.value)} placeholder={`Full: ${totalAmount}`} /></div>
             <div className="field"><label>Account</label>
               <select value={account} onChange={(e) => setAccount(e.target.value as Transaction['account'])}>
                 <option value="cash">Cash</option>
@@ -604,7 +691,7 @@ export function Sales({
             </div>
 
             {showNewParty && (
-              <form onSubmit={handleAddParty} className="form-grid" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
+              <form onSubmit={submitOnce(handleAddParty)} className="form-grid" style={{ marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--border)' }}>
                 <div className="field"><label>Hotel / Buyer Name *</label><input value={pName} onChange={(e) => setPName(e.target.value)} required /></div>
                 <div className="field"><label>Role</label>
                   <select value={pRole} onChange={(e) => setPRole(e.target.value as PartyRole)}>

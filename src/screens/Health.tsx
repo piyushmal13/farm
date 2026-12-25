@@ -162,6 +162,9 @@ export function Health({
       ],
       onConfirm: async (vals) => {
         const deviceId = await getDeviceId();
+        if (!Number.isSafeInteger(Number(vals.birds)) || Number(vals.birds) < 0 ||
+            !Number.isFinite(Number(vals.cost)) || Number(vals.cost) < 0 || Number(vals.cost) !== Math.round(Number(vals.cost)*100)/100)
+          throw Error('Check bird count and cost.');
         await putRecord('health_events', {
           ...ev,
           status: 'done',
@@ -179,7 +182,8 @@ export function Health({
 
   async function handleAddStock(e: React.FormEvent) {
     e.preventDefault();
-    if (!itemName.trim()) return;
+    if (!itemName.trim() || !unit.trim() || !qty || Number(qty) < 0 || Number(threshold) < 0)
+      return alert('Check the stock name, unit, quantity and threshold.');
     const deviceId = await getDeviceId();
     await putRecord('inventory', {
       id: `inv_${Date.now()}`,
@@ -187,7 +191,7 @@ export function Health({
       category,
       unit,
       quantity: Number(qty) || 0,
-      min_threshold: Number(threshold) || 10,
+      min_threshold: threshold === '' ? 10 : Number(threshold),
       unit_cost: 0,
       updated_at: new Date().toISOString(),
       device_id: deviceId,
@@ -199,9 +203,10 @@ export function Health({
 
   async function adjustStock(item: InventoryItem, delta: number) {
     const deviceId = await getDeviceId();
+    if (Number(item.quantity) + delta < 0) return alert('Insufficient stock.');
     await putRecord('inventory', {
       ...item,
-      quantity: Math.max(0, item.quantity + delta),
+      quantity: Number(item.quantity) + delta,
       updated_at: new Date().toISOString(),
       device_id: deviceId
     });

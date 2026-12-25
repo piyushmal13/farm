@@ -29,8 +29,8 @@ import {
   calculateShedSpaceAndEquipment,
   type FeedStage
 } from '../lib/nutrition';
-import { getDeviceId, getMediaBlob, putRecord, saveMediaBlob } from '../lib/idb';
-import { Badge, Card } from '../ui';
+import { postEntries, getDeviceId, getMediaBlob, putRecord, saveMediaBlob } from '../lib/idb';
+import { submitOnce, Badge, Card } from '../ui';
 import { ActionModal, type ActionModalConfig } from '../components/ActionModal';
 
 const PhotoCounterModal = lazy(() =>
@@ -130,6 +130,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export function Entry({
+  metrics,
   lang,
   initialSub,
   batches,
@@ -146,6 +147,7 @@ export function Entry({
   lang: Language;
   initialSub?: string;
   batches: Batch[];
+  metrics: import('../types').BatchMetrics[];
   logs: DailyLog[];
   eggLogs: EggLog[];
   incubatorBatches: IncubatorBatch[];
@@ -166,15 +168,17 @@ export function Entry({
     }
   }, [initialSub]);
 
-  const activeBatches = batches.filter((b) => !b.deleted);
+  const activeBatches = batches.filter(b => !b.deleted && b.status === 'active');
   const [batchId, setBatchId] = useState(activeBatches[0]?.id || '');
   const [date, setDate] = useState(todayISO());
   const [mortality, setMortality] = useState('0');
   const [mortCause, setMortCause] = useState<MortalityCause>('');
-  const [feedKg, setFeedKg] = useState('5');
+  const [feedKg, setFeedKg] = useState('');
+  const [feedId, setFeedId] = useState('');
+  const feedItems = inventory.filter(i => !i.deleted && i.category === 'feed' && /^kgs?$/i.test(i.unit.trim()));
   const [feedType, setFeedType] = useState<DailyLog['feed_type']>('starter');
-  const [greenFodderKg, setGreenFodderKg] = useState('2');
-  const [waterLiters, setWaterLiters] = useState('14');
+  const [greenFodderKg, setGreenFodderKg] = useState('');
+  const [waterLiters, setWaterLiters] = useState('');
   const [avgWeightG, setAvgWeightG] = useState('');
   const [symptoms, setSymptoms] = useState('');
   const [notes, setNotes] = useState('');
@@ -202,21 +206,12 @@ export function Entry({
 
   // Gavran Feed Formulator & Shed Space Calculator state
   const activeAliveStats = useMemo(() => {
-    const aliveBatches = batches.filter((b) => !b.deleted && b.status === 'active');
-    if (aliveBatches.length === 0) return { birds: 200, ageDays: 42 };
-    let totalAlive = 0;
-    for (const b of aliveBatches) {
-      const mort = logs
-        .filter((l) => !l.deleted && l.batch_id === b.id)
-        .reduce((s, l) => s + Math.max(0, Number(l.mortality) || 0), 0);
-      totalAlive += Math.max(0, (Number(b.initial_chicks) || 0) - mort);
-    }
-    const firstAge = daysBetween(aliveBatches[0].hatch_date);
+    const active = metrics.filter(m => m.batch.status === 'active');
     return {
-      birds: totalAlive > 0 ? totalAlive : 200,
-      ageDays: firstAge > 0 ? firstAge : 42
+      birds: active.reduce((n, m) => n + m.aliveBirds, 0),
+      ageDays: active[0]?.ageDays ?? 0
     };
-  }, [batches, logs]);
+  }, [metrics]);
 
   const [formulatorStage, setFormulatorStage] = useState<FeedStage>('Grower');
   const [calcBirdsStr, setCalcBirdsStr] = useState(() => String(activeAliveStats.birds));
@@ -256,11 +251,19 @@ export function Entry({
   async function handleSaveLog(e: React.FormEvent) {
     e.preventDefault();
     const targetBatch = batchId || activeBatches[0]?.id || 'general';
+    const available = metrics.find(m => m.batch.id === targetBatch)?.aliveBirds ?? 0;
+    if (!Number.isSafeInteger(Number(mortality)) || Number(mortality) < 0 || Number(mortality) > available)
+      return alert('Check mortality. Birds available: ' + available);
     const deviceId = await getDeviceId();
     const now = new Date().toISOString();
     const usedFeed = Number(feedKg) || 0;
 
-    await putRecord('daily_logs', {
+    const stock = feedItems.find(i => i.id === feedId);
+    if ([feedKg, greenFodderKg, waterLiters, avgWeightG].some(v => Number(v) < 0 || !Number.isFinite(Number(v))))
+      return alert('Enter non-negative quantities.');
+    if (usedFeed > 0 && feedId !== 'untracked' && (!stock || stock.quantity < usedFeed))
+      return alert('Select feed stock with enough kg or explicitly log untracked feed.');
+    await postEntries([['daily_logs', {
       id: `log_${Date.now()}`,
       batch_id: targetBatch,
       date,
@@ -277,24 +280,15 @@ export function Entry({
       temp_c: null,
       humidity: null,
       symptoms: symptoms.trim(),
-      notes: notes.trim(),
+      notes: [notes.trim(), usedFeed && ('Feed: ' + (stock?.item_name || 'untracked'))].filter(Boolean).join(' • '),
       updated_at: now,
       device_id: deviceId,
       deleted: 0
-    });
-
-    if (usedFeed > 0) {
-      const feedStock = inventory.find((i) => !i.deleted && i.category === 'feed');
-      if (feedStock) {
-        await putRecord('inventory', {
-          ...feedStock,
-          quantity: Math.max(0, feedStock.quantity - usedFeed),
-          updated_at: now,
-          device_id: deviceId
-        });
-      }
-    }
-
+    }]], undefined, stock && usedFeed > 0 ? { id: stock.id, kg: usedFeed, device: deviceId } : undefined);
+    setFeedKg('');
+    setGreenFodderKg('');
+    setWaterLiters('');
+    setAvgWeightG('');
     setSavedMsg(lang === 'hi' ? 'लॉग सेव!' : 'Saved!');
     setTimeout(() => setSavedMsg(''), 2500);
     setMortality('0');
@@ -307,6 +301,10 @@ export function Entry({
     e.preventDefault();
     const deviceId = await getDeviceId();
     const now = new Date().toISOString();
+    const counts = [eggsLaid, eggsCracked, eggsSold, eggsHome, eggsInc].map(Number);
+    if (counts.some(n => !Number.isSafeInteger(n) || n < 0) ||
+        counts.slice(1).reduce((s,n) => s+n, 0) > eggSummary.eggStock + counts[0])
+      return alert('Check whole egg counts. Uses exceed available stock or a count is invalid.');
     await putRecord('egg_logs', {
       id: `egg_${Date.now()}`,
       date,
@@ -332,7 +330,8 @@ export function Entry({
 
   async function handleCreateIncubator(e: React.FormEvent) {
     e.preventDefault();
-    if (!incName.trim()) return;
+    if (!incName.trim() || !Number.isSafeInteger(Number(incEggs)) || Number(incEggs) <= 0)
+      return alert('Enter a name and a positive whole egg count.');
     const deviceId = await getDeviceId();
     const now = new Date().toISOString();
     await putRecord('incubator_batches', {
@@ -365,6 +364,8 @@ export function Entry({
       ],
       onConfirm: async (vals) => {
         const deviceId = await getDeviceId();
+        if (!vals.hatched || !Number.isSafeInteger(Number(vals.hatched)) || Number(vals.hatched) < 0 || Number(vals.hatched) > inc.eggs_set)
+          throw Error('Hatch count must be between 0 and ' + inc.eggs_set);
         await putRecord('incubator_batches', {
           ...inc,
           chicks_hatched: Number(vals.hatched) || 0,
@@ -585,7 +586,7 @@ export function Entry({
             }
             right={savedMsg && <Badge tone="ok">{savedMsg}</Badge>}
           >
-            <form onSubmit={handleSaveLog} className="form-grid">
+            <form onSubmit={submitOnce(handleSaveLog)} className="form-grid">
               <div className="field">
                 <label>Batch / बैच</label>
                 <select value={batchId || 'general'} onChange={(e) => setBatchId(e.target.value)}>
@@ -618,6 +619,14 @@ export function Entry({
                 <input type="number" step="0.1" value={feedKg} onChange={(e) => setFeedKg(e.target.value)} />
               </div>
               <div className="field">
+                {Number(feedKg) > 0 && <>
+                  <label>Deduct from inventory</label>
+                  <select required value={feedId} onChange={e => setFeedId(e.target.value)}>
+                    <option value="">Select stock</option>
+                    {feedItems.map(i => <option key={i.id} value={i.id}>{i.item_name} • {i.quantity} kg</option>)}
+                    <option value="untracked">Untracked feed • log only</option>
+                  </select>
+                </>}
                 <label>Feed Type</label>
                 <select value={feedType} onChange={(e) => setFeedType(e.target.value as DailyLog['feed_type'])}>
                   <option value="starter">Starter</option>
@@ -667,7 +676,7 @@ export function Entry({
               <div className="kpi-box"><div className="kpi-label">Cracked / Home</div><strong>{eggSummary.totalCracked} / {eggSummary.totalHomeUse}</strong></div>
             </div>
 
-            <form onSubmit={handleSaveEggs} className="form-grid" style={{ marginBottom: 12 }}>
+            <form onSubmit={submitOnce(handleSaveEggs)} className="form-grid" style={{ marginBottom: 12 }}>
               <div className="field"><label>Eggs Laid / आज मिले</label><input type="number" min="0" value={eggsLaid} onChange={(e) => setEggsLaid(e.target.value)} /></div>
               <div className="field"><label>Cracked / टूटे</label><input type="number" min="0" value={eggsCracked} onChange={(e) => setEggsCracked(e.target.value)} /></div>
               <div className="field"><label>Sold / बेचे</label><input type="number" min="0" value={eggsSold} onChange={(e) => setEggsSold(e.target.value)} /></div>

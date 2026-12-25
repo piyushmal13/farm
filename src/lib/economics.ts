@@ -1,5 +1,5 @@
 import type { BatchMetrics, PartyLedger, Transaction } from '../types';
-import { daysBetween, formatINR, todayISO } from './poultry';
+import { linkedCost, daysBetween, formatINR, todayISO } from './poultry';
 
 export const TARGET_DAY85_WEIGHT_G = 1350;
 
@@ -197,8 +197,10 @@ export function buildPrintableBatchReportHtml(
   const generatedOn = todayISO();
   const econ = computeBatchEconomics(metrics);
   const batchId = metrics.batch.id;
+  const orderIds = new Set(transactions.filter(t => !t.deleted && t.type === 'income' && t.batch_id === batchId && t.order_id).map(t => t.order_id));
   const batchTx = transactions
-    .filter((tx) => !tx.deleted && tx.batch_id === batchId)
+    .filter((tx) => !tx.deleted && (tx.batch_id === batchId ||
+      (tx.id === 'advance_' + tx.order_id && orderIds.has(tx.order_id))))
     .sort((a, b) => a.date.localeCompare(b.date) || a.updated_at.localeCompare(b.updated_at));
 
   const incomeByCategory = new Map<string, number>();
@@ -236,8 +238,10 @@ export function buildPrintableBatchReportHtml(
       collectionsIn += amt;
       accountNet[acct] += amt;
     } else if (tx.type === 'expense') {
-      txExpenseTotal += amt;
-      expenseByCategory.set(category, (expenseByCategory.get(category) || 0) + amt);
+      if (!linkedCost(tx)) {
+        txExpenseTotal += amt;
+        expenseByCategory.set(category, (expenseByCategory.get(category) || 0) + amt);
+      }
       expensesCashOut += paid;
       unpaidPayables += Math.max(0, amt - paid);
       accountNet[acct] -= paid;
@@ -252,7 +256,7 @@ export function buildPrintableBatchReportHtml(
   const impliedOtherRevenue = Math.max(0, metrics.totalRevenue - txIncomeTotal);
 
   const totalCashInflow = salesCashIn + collectionsIn;
-  const totalCashOutflow = chickCost + expensesCashOut + settlementsOut + impliedHealthCost;
+  const totalCashOutflow = expensesCashOut + settlementsOut;
   const netCashflow = totalCashInflow - totalCashOutflow;
 
   const revenueRows = Array.from(incomeByCategory.entries())
@@ -487,17 +491,18 @@ export function buildPrintableBatchReportHtml(
       </div>
 
       <div class="section">
-        <h2>Cashflow Statement (Actual Paid)</h2>
+        <h2>Recorded batch payments</h2>
+        <p>Includes linked advances. General party settlements and costs without a payment entry are excluded. See the party ledger for current dues.</p>
         <table>
           <thead><tr><th>Cash Movement</th><th class="num">Amount</th></tr></thead>
           <tbody>
             <tr><td>Cash Received from Sales</td><td class="num pos">+${escapeHtml(formatINR(salesCashIn))}</td></tr>
             <tr><td>Credit / Udhar Collections (Payment In)</td><td class="num pos">+${escapeHtml(formatINR(collectionsIn))}</td></tr>
             <tr class="total-row"><td>Total Cash Inflows</td><td class="num pos">${escapeHtml(formatINR(totalCashInflow))}</td></tr>
-            <tr><td>Day-Old Chicks Purchase</td><td class="num neg">-${escapeHtml(formatINR(chickCost))}</td></tr>
+
             <tr><td>Expenses Paid Now</td><td class="num neg">-${escapeHtml(formatINR(expensesCashOut))}</td></tr>
             <tr><td>Supplier Settlements (Payment Out)</td><td class="num neg">-${escapeHtml(formatINR(settlementsOut))}</td></tr>
-            ${impliedHealthCost > EPSILON ? `<tr><td>Vaccines &amp; Health Spend</td><td class="num neg">-${escapeHtml(formatINR(impliedHealthCost))}</td></tr>` : ''}
+
             <tr class="total-row"><td>Total Cash Outflows</td><td class="num neg">${escapeHtml(formatINR(totalCashOutflow))}</td></tr>
             <tr class="total-row"><td>Net Cashflow</td><td class="num ${netCashflow >= 0 ? 'pos' : 'neg'}">${escapeHtml(formatINR(netCashflow))}</td></tr>
           </tbody>
@@ -506,8 +511,8 @@ export function buildPrintableBatchReportHtml(
           <thead><tr><th>Account &amp; Credit Split</th><th class="num">Balance</th></tr></thead>
           <tbody>
             <tr><td>Transaction Net — Cash / UPI / Bank</td><td class="num">${escapeHtml(formatINR(accountNet.cash))} / ${escapeHtml(formatINR(accountNet.upi))} / ${escapeHtml(formatINR(accountNet.bank))}</td></tr>
-            <tr><td>Uncollected Sales Credit (Receivable)</td><td class="num">${escapeHtml(formatINR(unpaidReceivables))}</td></tr>
-            <tr><td>Unpaid Expense Credit (Payable)</td><td class="num">${escapeHtml(formatINR(unpaidPayables))}</td></tr>
+            <tr><td>Sales credit at billing, before collections</td><td class="num">${escapeHtml(formatINR(unpaidReceivables))}</td></tr>
+            <tr><td>Expense credit at entry, before settlements</td><td class="num">${escapeHtml(formatINR(unpaidPayables))}</td></tr>
           </tbody>
         </table>
       </div>

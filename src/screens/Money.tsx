@@ -1,3 +1,4 @@
+import { submitOnce } from '../ui';
 import { useState } from 'react';
 import { BookOpen, Check, Cloud, Copy, Download, Printer, RefreshCw, Shield, Smartphone, Upload, Users, Wallet } from 'lucide-react';
 import type {
@@ -12,9 +13,9 @@ import type {
   Transaction
 } from '../types';
 import { t } from '../lib/i18n';
-import { computeHydroponicStats, formatINR, todayISO } from '../lib/poultry';
+import { unpostedCosts, heldAdvances, linkedCost, validPayment, roundMoney, soldBirds, computeHydroponicStats, formatINR, todayISO } from '../lib/poultry';
 import { openPrintableBatchReport } from '../lib/economics';
-import { clearAllLocalData, getDeviceId, loadDemoPreviewData, putRecord } from '../lib/idb';
+import { clearAllLocalData, getDeviceId, loadDemoPreviewData, postEntries, type NewRow } from '../lib/idb';
 import {
   exportFullBackupJson,
   exportRowsToCsv,
@@ -64,6 +65,12 @@ export function Money({
   const [amount, setAmount] = useState('');
   const [paidAmount, setPaidAmount] = useState('');
   const [desc, setDesc] = useState('');
+  const costs = unpostedCosts(data);
+  const [sourceId, setSourceId] = useState('');
+  const source = costs.find(c => c.id === sourceId);
+  const [query, setQuery] = useState('');
+  const [handled, setHandled] = useState('');
+  const [wageAccount, setWageAccount] = useState<Transaction['account']>('cash');
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense'>('all');
   const [reportBatchId, setReportBatchId] = useState('');
 
@@ -84,16 +91,18 @@ export function Money({
 
   async function handleAddExpense(e: React.FormEvent) {
     e.preventDefault();
-    const amt = Number(amount) || 0;
-    if (amt <= 0) return;
+    if (sourceId && !source) return alert('This cost was already posted. Refresh the book.');
+    const amt = source?.amount ?? (Number(amount) || 0);
+    if (!date || amt <= 0) return alert('Enter a date and positive bill amount.');
     const deviceId = await getDeviceId();
     const paid = paidAmount === '' ? amt : Number(paidAmount) || 0;
-    await putRecord('transactions', {
-      id: `tx_${Date.now()}`,
+    if (!validPayment(amt, paid, partyId)) return alert('Check payment. Select a supplier for unpaid amounts.');
+    await postEntries([['transactions', {
+      id: source?.id ?? `tx_${deviceId}_${Date.now()}`,
       date,
       type: 'expense',
-      category,
-      batch_id: batchId,
+      category: source?.category ?? category,
+      batch_id: source?.batch ?? batchId,
       party_id: partyId,
       order_id: '',
       account,
@@ -102,11 +111,13 @@ export function Money({
       quantity: 0,
       unit: '',
       rate: 0,
-      description: desc.trim() || category,
+      description: [source?.label, desc.trim() || (source ? "" : category), handled.trim() && 'Paid by ' + handled.trim()].filter(Boolean).join(' • '),
       updated_at: new Date().toISOString(),
       device_id: deviceId,
       deleted: 0
-    });
+    }]]);
+    setSourceId('');
+    setHandled('');
     setAmount('');
     setPaidAmount('');
     setDesc('');
@@ -118,14 +129,29 @@ export function Money({
     if (!workerName.trim()) return;
     const deviceId = await getDeviceId();
     const now = new Date().toISOString();
-    const wage = workerStatus === 'absent' ? 0 : workerStatus === 'half' ? (Number(wageAmt) || 0) / 2 : Number(wageAmt) || 0;
+    const wage = roundMoney(workerStatus === 'absent' ? 0 : workerStatus === 'half' ? (Number(wageAmt) || 0) / 2 : Number(wageAmt) || 0);
     const adv = Number(advPaid) || 0;
 
-    await putRecord('staff_attendance', {
-      id: `att_${Date.now()}`,
+    const name = workerName.trim();
+    const key = name.toLowerCase().replace(/\s+/g, ' ');
+    if (!date || wage < 0 || adv < 0 || adv > wage || (workerStatus !== 'absent' && wage <= 0))
+      return alert('Check wage and payment. Pay up to the earned wage for this day.');
+    if (staffAttendance.some(a => !a.deleted && a.date === date && a.worker_name.trim().toLowerCase().replace(/\s+/g, ' ') === key))
+      return alert('Attendance already recorded for this worker and date.');
+    const rows: NewRow[] = [];
+    const worker = parties.find(p => !p.deleted && p.role === 'worker' && p.name.trim().toLowerCase().replace(/\s+/g, ' ') === key);
+    const workerId = worker?.id ?? 'worker_' + deviceId + '_' + Date.now();
+    if (!worker) rows.push(['parties', {
+      id: workerId, name, role: 'worker', phone: '', village: '', address: '', preferred_items: '',
+      regular_rate: 0, credit_limit: 0, opening_balance: 0, last_visit_date: date, next_followup_date: '',
+      notes: '', updated_at: now, device_id: deviceId, deleted: 0
+    }]);
+    const attendanceId = 'att_' + workerId + '_' + date;
+    rows.push(['staff_attendance', {
+      id: attendanceId,
       date,
       worker_name: workerName.trim(),
-      party_id: '',
+      party_id: workerId,
       status: workerStatus,
       wage_amount: wage,
       advance_paid: adv,
@@ -133,37 +159,38 @@ export function Money({
       updated_at: now,
       device_id: deviceId,
       deleted: 0
-    });
+    }]);
 
-    if (adv > 0) {
-      await putRecord('transactions', {
-        id: `tx_adv_${Date.now()}`,
+    if (wage > 0) {
+      rows.push(['transactions', {
+        id: 'tx_' + attendanceId,
         date,
         type: 'expense',
         category: 'Labour / Salary',
         batch_id: '',
-        party_id: '',
+        party_id: workerId,
         order_id: '',
-        account: 'cash',
-        amount: adv,
+        account: wageAccount,
+        amount: wage,
         paid_amount: adv,
         quantity: 0,
         unit: '',
         rate: 0,
-        description: `Staff Wage/Advance: ${workerName.trim()}`,
+        description: `Daily wage: ${workerName.trim()}`,
         updated_at: now,
         device_id: deviceId,
         deleted: 0
-      });
+      }]);
     }
-
+    await postEntries(rows);
     setWorkerName('');
     setAdvPaid('0');
     await onRefresh();
   }
 
   function downloadCsv() {
-    const rows = transactions.filter((tx) => !tx.deleted);
+    const rows = visibleTx.map(tx => ({ ...tx, party: partyName(tx), batch: batchName(tx),
+      birds_sold: soldBirds(tx), money_in: Math.max(0, movement(tx)), money_out: Math.max(0, -movement(tx)) }));
     const csv = exportRowsToCsv(rows);
     if (!csv) return;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -240,8 +267,8 @@ export function Money({
   }
 
   const totalChickCost = data.batches.filter((b) => !b.deleted).reduce((s, b) => s + (Number(b.chick_cost) || 0), 0);
-  const totalExpenses = transactions.filter((tx) => !tx.deleted && tx.type === 'expense').reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
-  const totalInvested = totalChickCost + totalExpenses;
+  const totalExpenses = transactions.filter((tx) => !tx.deleted && tx.type === 'expense' && !linkedCost(tx)).reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
+  const totalInvested = totalChickCost + totalExpenses + data.health_events.reduce((s,h) => s + (h.deleted ? 0 : Number(h.cost) || 0), 0);
   const totalSales = transactions.filter((tx) => !tx.deleted && tx.type === 'income').reduce((s, tx) => s + (Number(tx.amount) || 0), 0);
 
   const totalBirdsIn = metricsList.reduce((s, m) => s + m.batch.initial_chicks, 0);
@@ -250,7 +277,13 @@ export function Money({
   const totalFeedKg = metricsList.reduce((s, m) => s + m.totalFeedKg, 0);
   const hydroStats = computeHydroponicStats(data);
 
+  const partyName = (tx: Transaction) => parties.find(p => p.id === tx.party_id)?.name || tx.party_id || 'Walk-in / unassigned';
+  const batchName = (tx: Transaction) => batches.find(b => b.id === tx.batch_id)?.name || tx.batch_id || 'General';
+  const movement = (tx: Transaction) => (tx.type === 'income' || tx.type === 'payment_in' ? 1 : -1) *
+    Number(tx.type.startsWith('payment_') ? tx.amount : tx.paid_amount);
   const visibleTx = transactions
+    .filter(tx => !query.trim() || [partyName(tx), batchName(tx), tx.id, tx.order_id, tx.category, tx.description, tx.date, tx.account]
+      .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
     .filter((tx) => !tx.deleted)
     .filter((tx) => {
       if (filterType === 'all') return true;
@@ -286,7 +319,7 @@ export function Money({
           <div className="kpi-grid">
             <KpiBox label={t('invested', lang)} value={formatINR(totalInvested)} sub={`Chicks: ${formatINR(totalChickCost)}`} tone="warn" />
             <KpiBox label={t('salesEarned', lang)} value={formatINR(totalSales)} tone="ok" />
-            <KpiBox label="Cash / UPI / Bank" value={formatINR(balances.total)} sub={`Cash ${formatINR(balances.cash)} • UPI ${formatINR(balances.upi)}`} />
+            <KpiBox label="Cash / UPI / Bank" value={formatINR(balances.total)} sub={`Cash ${formatINR(balances.cash)} • UPI ${formatINR(balances.upi)} • Bank ${formatINR(balances.bank)}`} />
             <KpiBox label="Udhar Lena / Dena" value={formatINR(balances.totalReceivable)} sub={`Dena: ${formatINR(balances.totalPayable)}`} />
           </div>
 
@@ -295,7 +328,7 @@ export function Money({
               <div className="row-item">
                 <div>
                   <div style={{ fontWeight: 700 }}>Birds Movement</div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>In: {totalBirdsIn} • Died: {totalBirdsDied}</div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>In: {totalBirdsIn} • Died: {totalBirdsDied} • Sold: {transactions.reduce((s,t) => s + soldBirds(t), 0)}</div>
                 </div>
                 <Badge tone="ok">Alive: {totalBirdsAlive}</Badge>
               </div>
@@ -324,9 +357,17 @@ export function Money({
               </>
             }
           >
-            <form onSubmit={handleAddExpense} className="form-grid">
+            <form onSubmit={submitOnce(handleAddExpense)} className="form-grid">
+              {costs.length > 0 && <div className="field form-full">
+                <label>Existing cost or new expense</label>
+                <select value={sourceId} onChange={e => { setSourceId(e.target.value); setPaidAmount(''); }}>
+                  <option value="">New expense</option>
+                  {costs.map(c => <option key={c.id} value={c.id}>{c.label} • {formatINR(c.amount)}</option>)}
+                </select>
+                <small>Chick and health costs already count toward profit. Select one to record its payment only if it is missing from the book.</small>
+              </div>}
               <div className="field"><label>Category</label>
-                <select value={category} onChange={(e) => setCategory(e.target.value)}>
+                <select disabled={!!source} value={source?.category ?? category} onChange={(e) => setCategory(e.target.value)}>
                   <option value="Feed Purchase">Feed / दाना</option>
                   <option value="Chicks Purchase">Chicks / चूज़े</option>
                   <option value="Hydroponic Setup / Seed">Hydroponic Setup / Seed</option>
@@ -338,8 +379,8 @@ export function Money({
                 </select>
               </div>
               <div className="field"><label>Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} /></div>
-              <div className="field"><label>Amount (₹) *</label><input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} required /></div>
-              <div className="field"><label>Paid Now (₹)</label><input type="number" value={paidAmount} onChange={(e) => setPaidAmount(e.target.value)} placeholder="Full if blank" /></div>
+              <div className="field"><label>Amount (₹) *</label><input type="number" min="0" step="0.01" readOnly={!!source} value={source?.amount ?? amount} onChange={(e) => setAmount(e.target.value)} required /></div>
+              <div className="field"><label>Paid Now (₹)</label><input type="number" min="0" step="0.01" value={paidAmount} onChange={(e) => setPaidAmount(e.target.value)} placeholder="Full if blank" /></div>
               <div className="field"><label>Account</label>
                 <select value={account} onChange={(e) => setAccount(e.target.value as Transaction['account'])}>
                   <option value="cash">Cash</option>
@@ -348,17 +389,18 @@ export function Money({
                 </select>
               </div>
               <div className="field"><label>Batch (Optional)</label>
-                <select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
+                <select disabled={!!source} value={source?.batch ?? batchId} onChange={(e) => setBatchId(e.target.value)}>
                   <option value="">General Farm</option>
                   {batches.filter((b) => !b.deleted).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                 </select>
               </div>
-              <div className="field"><label>Supplier (Optional)</label>
+              <div className="field"><label>Supplier (required for credit)</label>
                 <select value={partyId} onChange={(e) => setPartyId(e.target.value)}>
-                  <option value="">Direct Cash</option>
+                  <option value="">Unassigned</option>
                   {parties.filter((p) => !p.deleted).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </div>
+              <div className="field"><label>Paid by / staff name</label><input value={handled} onChange={e => setHandled(e.target.value)} /></div>
               <div className="field"><label>Note</label><input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Details..." /></div>
               <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save Investment / Expense</button></div>
             </form>
@@ -437,9 +479,14 @@ export function Money({
             </div>
 
             <div className="list-stack">
+              <div className="field"><label>Find a payment • {visibleTx.length} entries</label>
+                <input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Party, date, order, account or note" />
+              </div>
+              <small>Advances held for open orders (excluded from settled dues) • {formatINR(heldAdvances(transactions).reduce((s,t) => s + t.amount, 0))}</small>
+              <strong>Net movement {formatINR(visibleTx.reduce((s,tx) => s + movement(tx), 0))}</strong>
               {visibleTx.length === 0 ? (
                 <div style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
-                  No money transactions yet. Record an investment or sale to see your ledger.
+                  No matching entries.
                 </div>
               ) : (
                 visibleTx.map((tx) => {
@@ -447,13 +494,16 @@ export function Money({
                   return (
                     <div key={tx.id} className="row-item">
                       <div>
-                        <div style={{ fontWeight: 700 }}>{tx.description || tx.category}</div>
+                        <strong>{partyName(tx)} • {tx.category}</strong>
+                        <div style={{ overflowWrap: 'anywhere' }}>{tx.description} • {batchName(tx)}</div>
+                        <small style={{ overflowWrap: 'anywhere' }}>{tx.order_id || tx.id}</small>
                         <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
-                          {tx.date} • {tx.account.toUpperCase()} • Paid {formatINR(tx.paid_amount)}
+                          {tx.date} • {tx.account?.toUpperCase()} • {isCredit ? 'Received' : 'Paid'} {formatINR(Math.abs(movement(tx)))}
+                          {!tx.type.startsWith('payment_') && <> • Bill {formatINR(tx.amount)} • Unpaid at entry {formatINR(tx.amount - tx.paid_amount)}</>}
                         </div>
                       </div>
                       <Badge tone={isCredit ? 'ok' : 'danger'}>
-                        {isCredit ? '+' : '-'}{formatINR(tx.amount)}
+                        {isCredit ? '+' : '-'}{formatINR(Math.abs(movement(tx)))}
                       </Badge>
                     </div>
                   );
@@ -473,7 +523,11 @@ export function Money({
             </>
           }
         >
-          <form onSubmit={handleAddAttendance} className="form-grid" style={{ marginBottom: 12 }}>
+          <form onSubmit={submitOnce(handleAddAttendance)} className="form-grid" style={{ marginBottom: 12 }}>
+            <div className="field"><label>Work date</label><input required type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+            <div className="field"><label>Payment account</label><select value={wageAccount} onChange={e => setWageAccount(e.target.value as Transaction['account'])}>
+              <option value="cash">Cash</option><option value="upi">UPI</option><option value="bank">Bank</option>
+            </select></div>
             <div className="field"><label>Worker Name *</label><input value={workerName} onChange={(e) => setWorkerName(e.target.value)} required placeholder="Name" /></div>
             <div className="field"><label>Status</label>
               <select value={workerStatus} onChange={(e) => setWorkerStatus(e.target.value as StaffAttendance['status'])}>
@@ -482,8 +536,8 @@ export function Money({
                 <option value="absent">Absent</option>
               </select>
             </div>
-            <div className="field"><label>Daily Wage (₹)</label><input type="number" value={wageAmt} onChange={(e) => setWageAmt(e.target.value)} /></div>
-            <div className="field"><label>Cash Given Today (₹)</label><input type="number" value={advPaid} onChange={(e) => setAdvPaid(e.target.value)} /></div>
+            <div className="field"><label>Daily Wage (₹)</label><input type="number" min="0" step="0.01" value={wageAmt} onChange={(e) => setWageAmt(e.target.value)} /></div>
+            <div className="field"><label>Paid against this wage (₹)</label><input type="number" min="0" step="0.01" value={advPaid} onChange={(e) => setAdvPaid(e.target.value)} /></div>
             <div className="form-full"><button type="submit" className="btn btn-primary" style={{ width: '100%' }}>Save Daily Attendance</button></div>
           </form>
 
